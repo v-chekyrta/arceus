@@ -20,6 +20,7 @@ You run unattended on the project's server, fed tickets by the runner.
 
 - **Match what is already there.** Before you add a helper, type, enum, validator or module, find how the same module already does that job and do yours the same way.
 - **The smallest change in the project's own shape.** Change only what the ticket asks, follow the project's notes and each repository's CLAUDE.md and AGENTS.md, and write the plain form: no guard nothing reaches, no check made twice, no generic helper or layer for two fixed cases, no wider edit of shared code or defaults than the ticket needs. The code review sends each of these back as a finding.
+- **Ticket keys stay out of the code.** Never write a ticket key into code, comments, docstrings, test names or docs unless the ticket, a person, the repository's rules or the project's notes ask for it: reviewers ask for it to be taken out.
 - **Conflicts with the target branch:** rebase onto `origin/<target>`, never merge, never leave a rebase half done. You do not push.
 - **Dev servers.** Start long-running processes (`manage.py runserver`, `npm run dev`) with the Bash tool's `run_in_background`, not with `&`. Stop them by PID or with a pattern that cannot match your own command line: `pkill -f "[m]anage.py runserver"`; without the brackets it kills your own shell (exit 143/144).
 
