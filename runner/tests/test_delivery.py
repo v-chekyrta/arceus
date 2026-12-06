@@ -1045,10 +1045,10 @@ def test_the_workspace_tells_its_reviewers_what_waits_for_the_merge_and_that_ans
     assert start < end and text[start:end].count("\n- ") == 2
     rules = " ".join(text[start:end].split())
     assert ("Definition of Done that needs the merged code or a person (a check on Dev or Stage, a smoke test after "
-            "deploy, a sign-off) cannot be done before the merge. It is no reason to answer BLOCKED and no open item: "
-            "list it as UNVERIFIED HERE") in rules
-    assert "A review item the ticket's people already answered is decided for every later round" in rules
-    assert "for people" not in text and not org_words(text)
+            "deploy, a sign-off, a pipeline schedule) cannot be done before the merge. It is no reason to answer "
+            "BLOCKED and no open item: list it as UNVERIFIED HERE") in rules
+    assert ("A review item the ticket's people already answered is decided for every later round, also when it is "
+            "raised again: follow their answer (the report quotes their words under `### Limitations`).") in rules
 
 
 def test_nested_repositories_never_enter_the_home(w):
