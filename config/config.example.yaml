@@ -71,8 +71,9 @@ code_host:
   exclude_repos: []                    # repositories the agent never gets, e.g. [acme-infra]
   branch_prefix: agent/
   mr_label: agent
-  # The title of a new MR: {key} is the ticket's id, {summary} its summary, {commit_subject} the subject of a commit
-  # the MR brings in. "{commit_subject}" suits a project whose CI checks MR titles (commitlint).
+  # The title of a new MR, given once when it is opened: {key} is the ticket's id, {summary} its summary,
+  # {commit_subject} the subject of the oldest commit the MR brings in whose type is not test, chore, style, ci, build
+  # or docs (else of the oldest). "{commit_subject}" suits a project whose CI checks MR titles (commitlint).
   # mr_title: "{key}: {summary}"
   # GitLab
   url: https://gitlab.example.com

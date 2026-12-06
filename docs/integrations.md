@@ -24,7 +24,7 @@ code_host:
   group: clients/acme
 ```
 
-These keys mean the same for every provider: in `tracker`, `token_env`, `bot_user`, `allowed_users`, `platforms`, `tags`, `tags_on`, `states` and `progress_comment`; in `code_host`, `token_env`, `bot_user`, `git_author`, `exclude_repos`, `branch_prefix`, `mr_label`, `mr_title` and `approver`. The rest belong to the type. The advisory register is picked the same way, in `secops.register` ([secops.md](secops.md)). `mr_title` is the title of each MR the runner opens, `{key}: {summary}` unless set: text with `{key}` (the ticket's id), `{summary}` (its summary) and `{commit_subject}` (the subject of a commit the MR brings into its target), a brace itself written `{{` or `}}`; anything else in braces is a config error.
+These keys mean the same for every provider: in `tracker`, `token_env`, `bot_user`, `allowed_users`, `platforms`, `tags`, `tags_on`, `states` and `progress_comment`; in `code_host`, `token_env`, `bot_user`, `git_author`, `exclude_repos`, `branch_prefix`, `mr_label`, `mr_title` and `approver`. The rest belong to the type. The advisory register is picked the same way, in `secops.register` ([secops.md](secops.md)). `mr_title` is the title of each MR the runner opens, `{key}: {summary}` unless set: text with `{key}` (the ticket's id), `{summary}` (its summary) and `{commit_subject}` (the subject of one of the commits the MR brings into its target, picked as [task-lifecycle.md](task-lifecycle.md#who-opens-and-describes-the-mr) says), a brace itself written `{{` or `}}`; anything else in braces is a config error.
 
 ## Adding a tracker or a code host
 

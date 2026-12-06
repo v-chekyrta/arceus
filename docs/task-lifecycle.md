@@ -74,7 +74,7 @@ In Grafana's Loki the same is `{source="runner", event="review_relevance"} | jso
 
 The runner. Bulava's server profile refuses `git push` inside a run, so the agent only commits. The runner writes the code host bot's credentials (`CodeHost.git_auth`) to `~/.git-credentials` for that host only, so plain `git fetch` and `pull` work for the agent too and the token is never in a URL, a command line or `.git/config`. If the engine later lets the agent push, the runner still checks after the review that the host holds exactly the reviewed commit.
 
-The MR description has the ticket with a link; **What was done**, the agent's own run summary; **Commits** since the base; **Checks**, which commit passed review (no model names or round counters); and the other MRs of the same task. It is rewritten after every round to match the branch.
+The MR description has the ticket with a link; **What was done**, the agent's own run summary; **Commits** since the base; **Checks**, which commit passed review (no model names or round counters); and the other MRs of the same task. It is rewritten after every round to match the branch. The title is not: it is made from `code_host.mr_title` (`{key}: {summary}`, the ticket's key and summary, unless set) only when the runner opens the MR, so a title a person changed stays, and its `{commit_subject}` is the subject of the oldest commit the MR brings into its target (merges left out) whose Conventional Commits type is not `test`, `chore`, `style`, `ci`, `build` or `docs` (`fix(auth): …` and `feat!: …` are a fix and a feature), or of the oldest commit when every one is.
 
 ## Doing nothing twice
 

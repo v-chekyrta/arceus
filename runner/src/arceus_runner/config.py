@@ -236,7 +236,7 @@ class CodeHostConfig(Strict):
     branch_prefix: str = "agent/"
     mr_label: str = "agent"
     # The title of an MR the runner opens: text with {key} (the ticket's id), {summary} (its summary) and
-    # {commit_subject} (the subject of a commit the MR brings into its target).
+    # {commit_subject} (the subject of the commit publish.subject_for_title picks of those the MR brings in).
     mr_title: str = "{key}: {summary}"
     approver: Approver | None = None  # review_agent: who approves; without it the review only comments
 
