@@ -423,7 +423,10 @@ class Git:
     def commit_subjects(self, repo: Path, base: str, sha: str) -> list[str]:
         """The subjects of the commits `sha` has and `base` has not, oldest first, without merges: every one of
         them and nothing but the subject, where log_subjects keeps the newest few with their hashes."""
-        out = self._run(["log", "--no-merges", "--reverse", "--format=%s", f"{base}..{sha}"], repo).stdout
+        # A message in another encoding than UTF-8 and not marked so comes out with its bad bytes replaced: a title
+        # needs no more, and a decoding error here would stop every tick.
+        out = self._run(["log", "--no-merges", "--reverse", "--format=%s", f"{base}..{sha}"], repo,
+                        errors="replace").stdout
         return [line for line in out.splitlines() if line.strip()]
 
     def catch_up(self, repo: Path, branch: str) -> str:

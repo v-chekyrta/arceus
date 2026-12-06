@@ -257,9 +257,10 @@ class CodeHostConfig(Strict):
         # MR the runner opens, so it is refused when the config is read.
         try:
             parts = list(string.Formatter().parse(v))
-        except ValueError:
-            raise ValueError(f"a brace without its pair: the placeholders are {_MR_TITLE_NAMES}, a brace itself is "
-                             "written {{ or }}") from None
+        except ValueError:  # `{key`, `key}`, and also `{key!}` or `{key[}`, which str.format cannot read either
+            raise ValueError("a brace without its pair or a placeholder left unfinished: the placeholders are "
+                             f"{_MR_TITLE_NAMES}, a brace itself is written "
+                             "{{ or }}") from None
         for _, name, spec, conversion in parts:
             if name is None:
                 continue

@@ -97,6 +97,40 @@ def test_the_title_passes_over_service_commits_and_merges_the_mr_brings_in(w):
     assert mr["title"] == "fix: keep the login page after a wrong password"
 
 
+def test_a_branch_that_brings_in_only_a_merge_is_titled_with_the_tickets_summary(w):
+    """The agent merged what a person had put on main meanwhile and made its change in the merge commit: the MR brings
+    in no commit but that merge, so the ticket's summary stands in for {commit_subject}."""
+    take(w)
+    branch = w.store.task("ACME-1").branch
+    git(w.repo, "switch", "-q", "-c", "side")
+    commit_with(w.repo, "chore: tidy the login form")
+    git(w.repo, "push", "-q", "origin", "side:main")
+    git(w.repo, "switch", "-q", branch)
+    git(w.repo, "merge", "-q", "--no-ff", "--no-commit", "side")
+    (w.repo / "login.txt").write_text("kept after a wrong password\n")
+    git(w.repo, "add", "login.txt")
+    git(w.repo, "commit", "-q", "-m", "fix: keep the login page, merged with main")
+    w.settle("ACME-1", "waiting_review")
+    w.tick()
+    [mr] = w.gl.mrs
+    assert mr["title"] == "Fix login page"
+
+
+def test_a_commit_subject_that_is_not_utf8_is_read_with_its_bad_bytes_replaced(tmp_path):
+    """A message in another encoding, not marked so, still gives a subject: a decoding error would stop every tick.
+    `git commit` would read such bytes as Latin-1 and store UTF-8, so the commit is written as a tool other than git
+    may write it."""
+    repo = tmp_path / "r"
+    repo.mkdir()
+    git(repo, "init", "-q", "-b", "main")
+    git(repo, "commit", "-q", "--allow-empty", "-m", "base")
+    head = f"tree {git(repo, 'rev-parse', 'main^{tree}')}\nparent {git(repo, 'rev-parse', 'main')}\n" \
+           "author t <t@t> 0 +0000\ncommitter t <t@t> 0 +0000\n\n"
+    (tmp_path / "commit").write_bytes(head.encode() + "fix: keep the café page\n".encode("latin-1"))
+    sha = git(repo, "hash-object", "-t", "commit", "-w", str(tmp_path / "commit"))
+    assert Git(None, "t", "t@t").commit_subjects(repo, "main", sha) == ["fix: keep the caf� page"]
+
+
 def test_each_repository_of_the_task_titles_its_mr_after_its_own_commits(w):
     take(w)
     commit_with(w.repo, "fix: keep the login page after a wrong password")

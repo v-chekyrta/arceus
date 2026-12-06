@@ -453,11 +453,12 @@ def test_an_mr_title_placeholder_with_a_conversion_or_a_format_spec_is_refused(t
         f"{PLACEHOLDERS}"]
 
 
-@pytest.mark.parametrize("template", ["{key}: {summary", "{key}}: {summary}"])
-def test_an_mr_title_with_a_lone_brace_is_refused(tmp_path, template):
+@pytest.mark.parametrize("template", ["{key}: {summary", "{key}}: {summary}", "{key!}: {summary}"])
+def test_an_mr_title_with_a_lone_brace_or_an_unfinished_placeholder_is_refused(tmp_path, template):
     assert mr_title_problems(tmp_path, template) == [
-        f"code_host.mr_title: a brace without its pair: the placeholders are {PLACEHOLDERS}, a brace itself is "
-        "written {{ or }}"]
+        "code_host.mr_title: a brace without its pair or a placeholder left unfinished: the placeholders are "
+        f"{PLACEHOLDERS}, a brace itself is written "
+        "{{ or }}"]
 
 
 @pytest.mark.parametrize("template", ["", "  "])
