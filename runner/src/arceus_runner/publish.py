@@ -13,9 +13,9 @@ Delivery decides when to publish and what a failure does (`fail`); this module o
 
 from __future__ import annotations
 
+import functools
 import json
 import re
-import string
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -33,7 +33,7 @@ from arceus_runner.workspace import Workspace
 
 # Conventional Commits types that say nothing of what an MR is for: an MR title of {commit_subject} passes over them
 # while the MR brings a commit of another type.
-SERVICE_TYPES = ("test", "chore", "style", "ci", "build", "docs")
+_SERVICE_TYPES = ("test", "chore", "style", "ci", "build", "docs")
 _COMMIT_TYPE = re.compile(r"(\w+)(?:\([^)]*\))?!?: ")  # `fix: `, `fix(auth): `, `feat!: `, `feat(api)!: `
 
 
@@ -43,7 +43,7 @@ def subject_for_title(subjects: list[str]) -> str | None:
     one is, the oldest. None without commits."""
     for subject in subjects:
         m = _COMMIT_TYPE.match(subject)
-        if not (m and m.group(1).lower() in SERVICE_TYPES):
+        if not m or m.group(1).lower() not in _SERVICE_TYPES:
             return subject
     return subjects[0] if subjects else None
 
@@ -139,7 +139,8 @@ class Publisher:
             shots = self._mr_media(task, repo.id, repo.relative_path, media.for_repo(visuals, repo.relative_path))
             description = self._mr_description(task, show, path, r, shots, targets[path])
             existed = {m.repo: m for m in self.store.task_mrs(task.task_id)}.get(repo.relative_path)
-            mr = self._open_mr(repo, task, path, r, description, targets[path])
+            mr = self._open_mr(repo, task, branch, description, after_closed=bool(r.get("after_closed")),
+                               title=functools.partial(self._mr_title, task, path, targets[path], sha))
             if (existed or mr.state != "opened" or self.store.task_mrs(task.task_id)) \
                     and not (receipt.get("no_outcome") and existed):
                 # A later round: describe what is there now. A round that declared no outcome has nothing to say
@@ -377,31 +378,30 @@ class Publisher:
             return remote
         return None
 
-    def _open_mr(self, repo: Repo, task: Task, path: Path, r: dict, description: str, target: str) -> MergeRequest:
+    def _open_mr(self, repo: Repo, task: Task, branch: str, description: str, after_closed: bool,
+                 title: Callable[[], str]) -> MergeRequest:
         """The branch's MR, created unless it already has one (a retry after a crash, or a person closed it).
 
-        `r` is the repository's part of the receipt. `after_closed` there (_closed_mrs): a person asked for more work
-        after closing the branch's MR, so a closed one is not the answer and a new MR is opened next to it. The title
-        is given only here, when an MR is created: a title a person changed stays through every later round.
+        `after_closed`: a person asked for more work after closing the branch's MR, so a closed one
+        is not the answer and a new MR is opened next to it. `title` is made only here, when the MR is created,
+        so a title a person changed stays through later rounds.
         """
-        branch = r["branch"]
         existing = self.host.branch_mr(repo.id, branch)
-        if existing and not (r.get("after_closed") and existing.state == "closed"):
+        if existing and not (after_closed and existing.state == "closed"):
             return existing
         return self.host.create_mr(repo.id, source_branch=branch, target_branch=repo.default_branch or task.base_branch,
-                                   title=self._mr_title(task, path, target, r["reviewed_sha"]),
-                                   description=description, label=self.cfg.code_host.mr_label)
+                                   title=title()[:250], description=description,
+                                   label=self.cfg.code_host.mr_label)
 
     def _mr_title(self, task: Task, path: Path, target: str, sha: str) -> str:
         """A new MR's title, made from `code_host.mr_title`. The commits are read only for a template that names
-        {commit_subject}: those the MR brings into `target`, as its description lists them (subject_for_title)."""
-        template = self.cfg.code_host.mr_title
+        {commit_subject}: the commits the MR brings into `target`, of which subject_for_title picks one."""
         fields = {"key": task.task_id, "summary": task.summary}
-        if any(name == "commit_subject" for _, name, _, _ in string.Formatter().parse(template)):
+        if "commit_subject" in self.cfg.code_host.mr_title_fields:
             # A repository is published only when its commits change something; should none be left without merges,
             # the ticket's summary stands in.
             fields["commit_subject"] = subject_for_title(self.git.commit_subjects(path, target, sha)) or task.summary
-        return template.format(**fields)[:250]
+        return self.cfg.code_host.mr_title.format(**fields)
 
     def _targets(self, task: Task, plan: list[tuple[Path, dict]], group: dict) -> dict[Path, str]:
         """The remote branch each repository's work merges into: the target of its MR when it has one (a person

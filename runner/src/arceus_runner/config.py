@@ -222,7 +222,8 @@ class Approver(Strict):
     _check_env = field_validator("token_env")(_env_name)
 
 
-_MR_TITLE_FIELDS = ("key", "summary", "commit_subject")  # what code_host.mr_title may name
+MR_TITLE_FIELDS = ("key", "summary", "commit_subject")  # what code_host.mr_title may name
+_MR_TITLE_NAMES = ", ".join(f"{{{f}}}" for f in MR_TITLE_FIELDS)  # as a config error lists them
 
 
 class CodeHostConfig(Strict):
@@ -236,7 +237,7 @@ class CodeHostConfig(Strict):
     branch_prefix: str = "agent/"
     mr_label: str = "agent"
     # The title of an MR the runner opens: text with {key} (the ticket's id), {summary} (its summary) and
-    # {commit_subject} (the subject of the commit publish.subject_for_title picks of those the MR brings in).
+    # {commit_subject} (the subject of a commit the MR brings in, chosen as docs/task-lifecycle.md says).
     mr_title: str = "{key}: {summary}"
     approver: Approver | None = None  # review_agent: who approves; without it the review only comments
 
@@ -254,19 +255,27 @@ class CodeHostConfig(Strict):
     def _title(cls, v: str) -> str:
         # Each placeholder as it is, a brace itself doubled: anything else would fail or come out wrong in every
         # MR the runner opens, so it is refused when the config is read.
-        names = ", ".join(f"{{{f}}}" for f in _MR_TITLE_FIELDS)
         try:
             parts = list(string.Formatter().parse(v))
         except ValueError:
-            raise ValueError(f"a brace without its pair: the placeholders are {names}, a brace itself is "
+            raise ValueError(f"a brace without its pair: the placeholders are {_MR_TITLE_NAMES}, a brace itself is "
                              "written {{ or }}") from None
         for _, name, spec, conversion in parts:
-            if name is not None and (name not in _MR_TITLE_FIELDS or spec or conversion):
-                given = "{" + name + (f"!{conversion}" if conversion else "") + (f":{spec}" if spec else "") + "}"
-                raise ValueError(f"{given} is not one of the placeholders {names}")
+            if name is None:
+                continue
+            if name not in MR_TITLE_FIELDS:  # `{}`, `{0}`, `{key.real}` and `{key[0]}` too
+                raise ValueError(f"{{{name}}} is not one of the placeholders {_MR_TITLE_NAMES}")
+            if spec or conversion:
+                raise ValueError(f"{{{name}}} is written without a !conversion or :format spec: the placeholders are "
+                                 f"{_MR_TITLE_NAMES}")
         if not v.strip():
-            raise ValueError(f"must not be empty: text with the placeholders {names}")
+            raise ValueError(f"must not be empty: text with the placeholders {_MR_TITLE_NAMES}")
         return v
+
+    @property
+    def mr_title_fields(self) -> frozenset[str]:
+        """The placeholders mr_title names; the validator lets through only those of MR_TITLE_FIELDS, as they are."""
+        return frozenset(name for _, name, _, _ in string.Formatter().parse(self.mr_title) if name is not None)
 
     @model_validator(mode="after")
     def _approver(self) -> CodeHostConfig:
