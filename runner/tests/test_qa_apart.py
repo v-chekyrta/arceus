@@ -914,9 +914,11 @@ def test_the_folders_own_instructions_say_to_read_and_never_change(w):
     text = (home(w) / "AGENTS.md").read_text()
     assert "Never change it" in text and "commit nothing" in text
     assert "Commit inside each repository" not in text and "switched to the task's branch" not in text
+    assert "review a ticket's work" not in text  # a test run is no ticket's work: its folder has no reviewers' rules
     # The ticket's workspace keeps its own instructions.
     take(w)
-    assert "Commit inside each repository you change" in (w.cfg.paths.workspace / "AGENTS.md").read_text()
+    ticket = (w.cfg.paths.workspace / "AGENTS.md").read_text()
+    assert "Commit inside each repository you change" in ticket and "## When you review a ticket's work" in ticket
 
 
 def test_a_scheduled_test_run_starts_beside_a_ticket(w):
