@@ -61,8 +61,8 @@ tracker:
   assignee_field: Assignee             # set to the bot on take; null: leave alone
 
 # Repositories, MRs and CI. `type`: gitlab.
-# Common to all code hosts: token_env, bot_user, git_author, exclude_repos, branch_prefix, mr_label, approver;
-# the rest are per type.
+# Common to all code hosts: token_env, bot_user, git_author, exclude_repos, branch_prefix, mr_label, mr_title,
+# approver; the rest are per type.
 code_host:
   type: gitlab
   # token_env: GITLAB_TOKEN            # the variable in secrets.env with its token (each type has a default)
@@ -71,6 +71,9 @@ code_host:
   exclude_repos: []                    # repositories the agent never gets, e.g. [acme-infra]
   branch_prefix: agent/
   mr_label: agent
+  # The title of a new MR: {key} is the ticket's id, {summary} its summary, {commit_subject} the subject of a commit
+  # the MR brings in. "{commit_subject}" suits a project whose CI checks MR titles (commitlint).
+  # mr_title: "{key}: {summary}"
   # GitLab
   url: https://gitlab.example.com
   group: clients/acme                  # every task gets all its repositories; MRs only where something changed

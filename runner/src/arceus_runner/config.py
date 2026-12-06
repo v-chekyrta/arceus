@@ -9,6 +9,7 @@ from __future__ import annotations
 import fnmatch
 import os
 import re
+import string
 from dataclasses import dataclass
 from datetime import time, timedelta
 from pathlib import Path
@@ -221,6 +222,9 @@ class Approver(Strict):
     _check_env = field_validator("token_env")(_env_name)
 
 
+_MR_TITLE_FIELDS = ("key", "summary", "commit_subject")  # what code_host.mr_title may name
+
+
 class CodeHostConfig(Strict):
     """The `code_host:` section: what the runner needs from any host of git repositories with merge
     requests. A provider (gitlab.py) subclasses it with its own keys; `type` says which provider."""
@@ -231,6 +235,9 @@ class CodeHostConfig(Strict):
     exclude_repos: list[str] = []  # repositories of the scope the agent never gets
     branch_prefix: str = "agent/"
     mr_label: str = "agent"
+    # The title of an MR the runner opens: text with {key} (the ticket's id), {summary} (its summary) and
+    # {commit_subject} (the subject of a commit the MR brings into its target).
+    mr_title: str = "{key}: {summary}"
     approver: Approver | None = None  # review_agent: who approves; without it the review only comments
 
     _check_env = field_validator("token_env")(_env_name)
@@ -240,6 +247,25 @@ class CodeHostConfig(Strict):
     def _prefix(cls, v: str) -> str:
         if not v.endswith("/") or v.startswith("/") or " " in v:
             raise ValueError("must look like 'agent/'")
+        return v
+
+    @field_validator("mr_title")
+    @classmethod
+    def _title(cls, v: str) -> str:
+        # Each placeholder as it is, a brace itself doubled: anything else would fail or come out wrong in every
+        # MR the runner opens, so it is refused when the config is read.
+        names = ", ".join(f"{{{f}}}" for f in _MR_TITLE_FIELDS)
+        try:
+            parts = list(string.Formatter().parse(v))
+        except ValueError:
+            raise ValueError(f"a brace without its pair: the placeholders are {names}, a brace itself is "
+                             "written {{ or }}") from None
+        for _, name, spec, conversion in parts:
+            if name is not None and (name not in _MR_TITLE_FIELDS or spec or conversion):
+                given = "{" + name + (f"!{conversion}" if conversion else "") + (f":{spec}" if spec else "") + "}"
+                raise ValueError(f"{given} is not one of the placeholders {names}")
+        if not v.strip():
+            raise ValueError(f"must not be empty: text with the placeholders {names}")
         return v
 
     @model_validator(mode="after")

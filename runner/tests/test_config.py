@@ -394,3 +394,51 @@ def test_the_examples_commented_register_and_token_names_pass_the_schema():
     raw["tracker"]["token_env"], raw["code_host"]["token_env"] = "YOUTRACK_TOKEN", "GITLAB_TOKEN"
     raw["code_host"]["approver"] = {"user": "acme-review-bot", "token_env": "GITLAB_REVIEW_TOKEN"}
     Config.model_validate(raw)
+
+
+PLACEHOLDERS = "{key}, {summary}, {commit_subject}"
+
+
+def test_an_mr_is_titled_with_the_ticket_key_and_summary_unless_mr_title_is_set():
+    assert load_config(EXAMPLE).code_host.mr_title == "{key}: {summary}"
+
+
+@pytest.mark.parametrize("template", ["{commit_subject}", "[{key}] {commit_subject}", "{summary} ({key})",
+                                      "{{{key}}} {summary}"])
+def test_an_mr_title_with_the_known_placeholders_loads(tmp_path, template):
+    """`{{`/`}}` stand for a brace itself, as Python's str.format reads them."""
+    raw = example_raw()
+    raw["code_host"]["mr_title"] = template
+    assert load_config(write(tmp_path, raw)).code_host.mr_title == template
+
+
+@pytest.mark.parametrize("template, problem", [
+    ("{ticket}: {summary}", f"{{ticket}} is not one of the placeholders {PLACEHOLDERS}"),
+    ("{}: {summary}", f"{{}} is not one of the placeholders {PLACEHOLDERS}"),
+    ("{0}", f"{{0}} is not one of the placeholders {PLACEHOLDERS}"),
+    ("{key.real}", f"{{key.real}} is not one of the placeholders {PLACEHOLDERS}"),
+    ("{key!r}", f"{{key!r}} is not one of the placeholders {PLACEHOLDERS}"),
+    ("{key:>10}", f"{{key:>10}} is not one of the placeholders {PLACEHOLDERS}"),
+    ("{key}: {summary", f"a brace without its pair: the placeholders are {PLACEHOLDERS}, a brace itself is "
+                        "written {{ or }}"),
+    ("{key}}: {summary}", f"a brace without its pair: the placeholders are {PLACEHOLDERS}, a brace itself is "
+                          "written {{ or }}"),
+    ("", f"must not be empty: text with the placeholders {PLACEHOLDERS}"),
+    ("  ", f"must not be empty: text with the placeholders {PLACEHOLDERS}"),
+])
+def test_an_mr_title_with_an_unknown_placeholder_or_a_lone_brace_is_refused_naming_the_placeholders(
+        tmp_path, template, problem):
+    """An MR title the runner could not fill in, or would fill in wrong, stops it at start rather than at each MR."""
+    raw = example_raw()
+    raw["code_host"]["mr_title"] = template
+    with pytest.raises(ConfigError) as e:
+        load_config(write(tmp_path, raw))
+    assert e.value.problems == [f"code_host.mr_title: {problem}"]
+
+
+def test_check_reports_a_broken_mr_title_as_a_config_error(tmp_path, capsys):
+    raw = example_raw()
+    raw["code_host"]["mr_title"] = "{ticket}: {summary}"
+    assert main(["--config", str(write(tmp_path, raw)), "check", "--offline"]) == EXIT_CONFIG
+    assert capsys.readouterr().err.splitlines() == [
+        f"config: code_host.mr_title: {{ticket}} is not one of the placeholders {PLACEHOLDERS}"]
