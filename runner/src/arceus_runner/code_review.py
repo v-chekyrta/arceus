@@ -234,13 +234,15 @@ class ReviewAgent(ReviewTexts, MergeWatch):
 
     def _mr_comments(self, mrs: list[dict]) -> list[tuple[str, Note]]:
         """What people wrote on the merge requests under review, oldest first, with each one's repository: a decision
-        made there narrows the ticket as much as one on the ticket. The runner's notes and the review's are left out, and
-        so are those of the accounts of `code_host.ignore_authors` (a scanner's findings): no person wrote them, so
-        they are not in the brief, and one written while the review ran does not leave it unconfirmed."""
+        made there narrows the ticket as much as one on the ticket. The runner's notes and the review's are left out. A
+        note by an account of `code_host.ignore_authors` (a scanner's finding) comes along only in a thread a person
+        replied in, as what the reply is about; one no person answered is not in the brief, and one written while
+        the review ran does not leave it unconfirmed."""
         ours = {self.cfg.code_host.bot_user, self.host.reviewer}
-        said = [(m["repo"], n) for m in mrs for n in self.host.notes(m["project_id"], m["iid"], m["url"])
-                if not n.system and n.author not in ours and not self.cfg.code_host.ignores(n.author)
-                and n.body.strip()]
+        notes = [(m["repo"], n) for m in mrs for n in self.host.notes(m["project_id"], m["iid"], m["url"])
+                 if not n.system and n.author not in ours and n.body.strip()]
+        people = {(repo, n.discussion_id) for repo, n in notes if not self.cfg.code_host.ignores(n.author)}
+        said = [(repo, n) for repo, n in notes if (repo, n.discussion_id) in people]
         return sorted(said, key=lambda x: x[1].created_at)
 
     def _context(self, task: Task, issue: IssueDetails) -> str:

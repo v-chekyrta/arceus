@@ -1610,6 +1610,22 @@ def test_an_ignored_accounts_findings_are_not_what_people_wrote_on_the_merge_req
     assert "PO decision" in section and FINDING not in review["argv"][-1] and SCANNER not in review["argv"][-1]
 
 
+def test_a_finding_a_person_replied_to_comes_along_with_the_reply(scanned):
+    """A thread where a person answered the scanner comes whole: the finding is what "agreed, must fix" is about."""
+    w = scanned
+    publish(w)
+    thread = w.gl.note(1, SCANNER, FINDING, path="app/login.py", line=10)
+    w.gl.note(1, "o.lead", "Agreed, must fix before release.", discussion=thread, created_at="2026-10-20T08:00:00Z")
+    w.gl.note(1, SCANNER, "Bearer: another finding nobody answered", path="app/roles.py", line=3)
+    ask(w)
+    [review] = reviews(w)
+    section = review["argv"][-1].split("## Comments on the merge requests, oldest first")[1] \
+        .split("## Merge requests to review")[0]
+    assert FINDING in section and "Agreed, must fix" in section
+    assert section.index(FINDING) < section.index("Agreed, must fix")
+    assert "another finding nobody answered" not in review["argv"][-1]
+
+
 @pytest.mark.parametrize("author, confirmed", [(SCANNER, True), ("o.lead", False)])
 def test_a_finding_written_while_the_review_ran_leaves_it_confirmed_and_a_persons_note_does_not(scanned, author,
                                                                                                   confirmed):

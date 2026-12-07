@@ -327,7 +327,9 @@ class ReviewLoop:
         """The requests to the agent among the MR's notes: one that mentions the bot, and one the relevance
         classifier takes for the agent's (_for_agent). Each is a signal once, with the bot's 👀 on it. A note by an
         account of `code_host.ignore_authors` is neither, and the classifier is never asked about it. The notes are
-        filtered here, not by the code host: the runner finds its own posts among all of them by their author."""
+        filtered here, not by the code host: such a note stays the context of a person's reply in its thread, in
+        the thread that goes to the agent (_threads), in a thread left open (open_threads) and in what the
+        classifier reads before the reply (_item)."""
         reviewer = self.d.reviewer
         notes = self.host.notes(mr.project_id, mr.iid, mr.url)
         for n in notes:

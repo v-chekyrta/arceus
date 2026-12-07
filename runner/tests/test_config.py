@@ -123,12 +123,13 @@ def test_a_mask_that_matches_the_approver_is_refused(tmp_path):
     assert Config.model_validate(raw).code_host.ignore_authors == ["*-review-bot"]
 
 
-@pytest.mark.parametrize("mask", ["", "  "])
-def test_an_empty_mask_is_refused(tmp_path, mask):
-    """An empty item is a slip in the list, not a username: it is reported, not silently matched against nothing."""
+@pytest.mark.parametrize("mask", ["", "  ", " group_*_bot_*", "group_*_bot_* "])
+def test_an_empty_mask_or_one_with_spaces_around_it_is_refused(tmp_path, mask):
+    """An empty item, or one with spaces around it (a quoted " group_*_bot_* "), is a slip in the list, not a
+    username: it is reported, not silently matched against nothing."""
     raw = example_raw()
     raw["code_host"]["ignore_authors"] = [mask]
-    with pytest.raises(ConfigError, match="no empty masks"):
+    with pytest.raises(ConfigError, match="no empty masks, nor spaces around one"):
         load_config(write(tmp_path, raw))
 
 

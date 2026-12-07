@@ -282,8 +282,8 @@ class CodeHostConfig(Strict):
     @field_validator("ignore_authors")
     @classmethod
     def _masks(cls, v: list[str]) -> list[str]:
-        if any(not m.strip() for m in v):
-            raise ValueError("no empty masks")
+        if any(not m or m != m.strip() for m in v):
+            raise ValueError("no empty masks, nor spaces around one")
         return v
 
     def ignores(self, user: str) -> bool:
