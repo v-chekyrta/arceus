@@ -29,7 +29,7 @@ You run unattended on the project's server, fed tickets by the runner.
 Every repository you change must be named by a check you register. The server has Docker, `git` and `node` but no project toolchains (`uv`, `pnpm`, `pylint`, `mypy`, …): a changed repository no check names gets `verify.sh`, `make verify` or `make test` run on that bare shell, which fails, and the work is not published.
 
 - **What to register**, the first that applies:
-  1. The repository's `make verify` (or `verify.sh` without a Makefile), extended when your change needs more.
+  1. The repository's `make verify` (or `verify.sh` without a Makefile), extended when your change needs more. It runs every round only while it takes under 10 minutes on a warm cache; a longer one is split as "A suite too long for every round" says.
   2. Without one, each of CI's merge-request jobs as a check of its own. Do not add a `make verify` to the ticket's merge request: people ask for it to be taken out.
   3. With no CI either, the stack's own lint and tests (`ruff` and `pytest`, `npm run lint` and `npm test`), each a check of its own.
 
@@ -78,7 +78,7 @@ The runner cleans up only what it can tie to your ticket.
 
 Every round, skipping what does not apply:
 
-1. `add-check --list`: every repository you changed is named, each every-round check passes when you run it, and the ones that build images or start a stack are `--final`.
+1. `add-check --list`: every repository you changed is named, each every-round check passes when you run it and takes under 10 minutes on a warm cache, and the ones that build images or start a stack are `--final`.
 2. `summary.md` describes the whole branch as it is now, and you pass it with `"$(cat …)"`.
 3. When this round changed what people see: the files in `.arceus/media/<ticket key>/` and `media.json` show it.
 4. `decisions.md` has this round's choices and any answer a person gave.
