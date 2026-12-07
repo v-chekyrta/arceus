@@ -27,14 +27,13 @@ BACKED = {"breaks": "AC2: closing the tab logs out", "reached_by": "sign in, clo
 
 
 def world(tmp_path, approver: bool = True, enabled: bool = True, paths: dict | None = None,
-          tracker: dict | None = None, **review_agent) -> World:
+          tracker: dict | None = None, code_host: dict | None = None, **review_agent) -> World:
     settings = {"review_agent": {"enabled": enabled, **review_agent}}
     if paths:
         settings["paths"] = paths
     if tracker:
         settings["tracker"] = tracker
-    if approver:
-        settings["code_host"] = {"approver": APPROVER}
+    settings["code_host"] = {**({"approver": APPROVER} if approver else {}), **(code_host or {})}
     w = World(tmp_path, Secrets(tracker=YT_TOKEN, code_host=GL_TOKEN, slack=None, approver=APPROVER_TOKEN),
               settings=settings)
     w.gl.tokens[APPROVER_TOKEN] = APPROVER["user"]
@@ -1585,6 +1584,58 @@ def test_a_decision_written_on_the_merge_request_while_the_review_ran_leaves_the
     later(w)
     assert sends(w) == [] and w.events_named("review_sent_back") == []
     assert w.store.signals_of_kind("ACME-1", "code_review") == []
+
+
+SCANNER = "group_42_bot_7f3a"
+FINDING = "Bearer: javascript_lang_logger_leak - Leakage of information in logger message"
+
+
+@pytest.fixture
+def scanned(tmp_path):
+    """The code review of a project that does not listen to its SAST scanner's account."""
+    w = world(tmp_path, code_host={"ignore_authors": ["group_*_bot_*"]})
+    yield w
+    w.close()
+
+
+def test_an_ignored_accounts_findings_are_not_what_people_wrote_on_the_merge_request(scanned):
+    w = scanned
+    publish(w)
+    w.gl.note(1, SCANNER, FINDING, path="app/login.py", line=10)
+    w.gl.note(1, "o.lead", "PO decision: Asset Library assets do not lock the role.", path="app/roles.py", line=7)
+    ask(w)
+    [review] = reviews(w)
+    section = review["argv"][-1].split("## Comments on the merge requests, oldest first")[1] \
+        .split("## Merge requests to review")[0]
+    assert "PO decision" in section and FINDING not in review["argv"][-1] and SCANNER not in review["argv"][-1]
+
+
+@pytest.mark.parametrize("author, confirmed", [(SCANNER, True), ("o.lead", False)])
+def test_a_finding_written_while_the_review_ran_leaves_it_confirmed_and_a_persons_note_does_not(scanned, author,
+                                                                                                  confirmed):
+    w = scanned
+    publish(w)
+    ask(w)
+    w.gl.note(1, author, f"{FINDING}: the token ends up in the log", path="app/login.py", line=10)
+    write_verdict(w)
+    finish(w)
+    [note] = review_notes(w)
+    assert w.store.review(RID).outcome == ("approved" if confirmed else "unverified")
+    assert bool(approve_calls(w)) is confirmed
+    assert ("people commented on the merge requests while the review ran" in note) is not confirmed
+
+
+def test_a_finding_written_after_a_final_review_does_not_make_the_same_commits_reviewed_again(scanned):
+    w = scanned
+    publish(w)
+    ask(w)
+    write_verdict(w, tests="failed")
+    finish(w)
+    w.gl.note(1, SCANNER, FINDING, path="app/login.py", line=10)
+    w.yt.comment("2-1", "j.doe", "/review")
+    w.tick()
+    again = w.store.review("ACME-1.review-2")
+    assert again.state == "refused" and again.reason == "already_reviewed" and len(reviews(w)) == 1
 
 
 def test_a_verdict_judged_before_blockers_had_to_be_backed_does_not_stand(w):

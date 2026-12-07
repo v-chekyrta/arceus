@@ -363,6 +363,30 @@ def test_the_runners_own_notes_the_hosts_and_the_review_command_are_not_asked_ab
         w.close()
 
 
+def test_a_note_by_an_ignored_account_is_never_asked_about_and_a_persons_reply_to_it_is(tmp_path, secrets, fake):
+    """A scanner's finding is no request, whatever the classifier would say of it; a person's reply in its thread
+    is asked about with the finding before it, as any thread."""
+    with World(tmp_path, secrets, settings={"code_host": {"ignore_authors": ["group_*_bot_*"]}},
+               relevance=fake) as w:
+        published(w)
+        finding = "Bearer: javascript_lang_logger_leak - Leakage of information in logger message"
+        d = say(w, finding, author="group_42_bot_7f3a", path="app/login.py", line=10)
+        w.tick()
+        later(w)
+        w.restart()
+        later(w)
+        assert fake.calls == [] and sends(w) == [] and w.store.signals_of_kind("ACME-1", "review") == []
+        assert not w.events_named("review_relevance", "review_signal")
+        say(w, "Please keep the token out of this log line", discussion=d)
+        note = w.gl._note
+        w.tick()
+        later(w)
+        [item] = fake.calls
+        assert item.text == "Please keep the token out of this log line"
+        assert item.earlier == (Message("group_42_bot_7f3a", finding),)
+        assert len(sends(w)) == 1 and eyes(w, note) == [w.gl.username]
+
+
 # -- what the classifier reads ----------------------------------------------------------------------------------------
 
 def test_the_classifier_reads_the_note_with_its_thread_before_it(w, fake):

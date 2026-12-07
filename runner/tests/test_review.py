@@ -2497,3 +2497,104 @@ def test_many_open_threads_all_come_along(w):
         w.gl.note(1, "reviewer", f"Note {i:02d} " + "x" * 1990, path="app/login.py", line=i + 1)
     text, writers = w.runner.review.open_threads(w.store.task("ACME-1"))
     assert all(f"Note {i:02d}" in text for i in range(30)) and writers == ["reviewer"]
+
+
+# -- accounts the project does not listen to (code_host.ignore_authors) -----------------------------------------------
+
+SCANNER = "group_42_bot_7f3a"
+FINDING = "Bearer: javascript_lang_logger_leak - Leakage of information in logger message"
+
+
+@pytest.fixture
+def scanned(tmp_path, secrets):
+    """A World whose project does not listen to its SAST scanner's account."""
+    with World(tmp_path, secrets, settings={"code_host": {"ignore_authors": ["group_*_bot_*"]}}) as world:
+        yield world
+
+
+def scanner_findings(w: World, n: int = 5) -> list[str]:
+    """The scanner's findings on the MR, each a thread of its own: their discussions."""
+    return [w.gl.note(1, SCANNER, FINDING, path="app/login.py", line=10 + i) for i in range(n)]
+
+
+def test_without_ignore_authors_a_scanners_findings_are_notes_by_people_as_before(w):
+    """They wake nothing on their own, as any note without the mention, and come along as open threads."""
+    published(w)
+    scanner_findings(w)
+    later(w)
+    later(w)
+    assert not [e for e in w.events_named("review_signal") if e.get("kind") == "review"] and sends(w) == []
+    text, writers = w.runner.review.open_threads(w.store.task("ACME-1"))
+    assert text.count(FINDING) == 5 and writers == [SCANNER]
+
+
+def test_an_ignored_accounts_findings_do_not_come_along_with_a_ticket_comment(scanned):
+    w = scanned
+    published(w)
+    scanner_findings(w)
+    task = w.store.task("ACME-1")
+    assert w.runner.review.open_threads(task) == ("", [])
+    w.gl.note(1, "reviewer", "Should this also log the failed attempt?", path="app/login.py", line=20)
+    text, writers = w.runner.review.open_threads(task)
+    assert "log the failed attempt" in text and FINDING not in text and writers == ["reviewer"]
+    w.yt.comment("2-1", "j.doe", "See the discussions on the MR")
+    w.tick()
+    later(w)
+    [send] = sends(w)
+    assert "## Open discussions on the merge requests" in send["argv"][-1]
+    assert "log the failed attempt" in send["argv"][-1] and FINDING not in send["argv"][-1]
+
+
+def test_an_ignored_accounts_threads_leave_the_room_to_a_persons_open_thread(scanned):
+    """Fifty long findings would fill OPEN_THREADS_CHARS before the person's thread written after them."""
+    w = scanned
+    published(w)
+    for i in range(50):
+        w.gl.note(1, SCANNER, f"{FINDING} #{i}: " + "y" * 1500, path="app/login.py", line=100 + i)
+    w.gl.note(1, "reviewer", "Should this also log the failed attempt?", path="app/login.py", line=20)
+    text, writers = w.runner.review.open_threads(w.store.task("ACME-1"))
+    assert "left out for length" not in text and "log the failed attempt" in text and FINDING not in text
+    assert writers == ["reviewer"]
+
+
+def test_a_note_by_an_ignored_account_that_mentions_the_bot_wakes_nothing(scanned):
+    w = scanned
+    published(w)
+    w.gl.note(1, SCANNER, f"@acme-agent-bot {FINDING}", path="app/login.py", line=10)
+    finding = w.gl._note
+    w.tick()
+    later(w)
+    w.restart()
+    later(w)
+    assert sends(w) == [] and eyes(w, finding) == [] and w.store.signals_of_kind("ACME-1", "review") == []
+    assert not w.events_named("review_signal")
+    w.gl.note(1, "reviewer", "@acme-agent-bot Please rename this function", path="app/login.py", line=12)
+    w.tick()
+    later(w)
+    [send] = sends(w)                                   # a person's mention goes as before, without the finding
+    assert "Please rename this function" in send["argv"][-1] and FINDING not in send["argv"][-1]
+    assert [e["author"] for e in w.events_named("review_signal")] == ["reviewer"]
+
+
+def test_a_person_replying_in_an_ignored_accounts_thread_brings_it_whole(scanned):
+    """The finding is what the reply is about: the thread comes along with it, and its account is among the
+    writers the security screen is given."""
+    w = scanned
+    published(w)
+    [d, *_] = scanner_findings(w, 2)
+    w.gl.note(1, "reviewer", "This one is real, the token ends up in the log", discussion=d)
+    text, writers = w.runner.review.open_threads(w.store.task("ACME-1"))
+    assert text.count(FINDING) == 1 and f"- {SCANNER}: {FINDING}" in text
+    assert "- reviewer: This one is real" in text and writers == [SCANNER, "reviewer"]
+
+
+def test_a_mention_in_an_ignored_accounts_thread_goes_with_the_finding_as_its_context(scanned):
+    w = scanned
+    published(w)
+    [d] = scanner_findings(w, 1)
+    w.gl.note(1, "reviewer", "@acme-agent-bot Please fix this one", discussion=d)
+    w.tick()
+    later(w)
+    [send] = sends(w)
+    assert f"- {SCANNER}: {FINDING}" in send["argv"][-1]
+    assert "- NEW, to you: reviewer: @acme-agent-bot Please fix this one" in send["argv"][-1]
