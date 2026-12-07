@@ -87,6 +87,51 @@ def test_cross_field_rules(tmp_path):
         load_config(write(tmp_path, raw))
 
 
+def test_no_author_is_ignored_unless_the_project_names_one():
+    """Without ignore_authors every MR note is heard as before; the example only shows the key in a comment."""
+    c = Config.model_validate(example_raw()).code_host
+    assert c.ignore_authors == [] and not c.ignores("group_42_bot_7f3a")
+
+
+def test_an_ignored_mask_matches_whole_usernames_case_sensitively():
+    """A scanner's mask catches its accounts, and nobody else: not people, not the runner's own bot."""
+    raw = example_raw()
+    raw["code_host"]["ignore_authors"] = ["group_*_bot_*", "renovate"]
+    c = Config.model_validate(raw).code_host
+    assert c.ignores("group_42_bot_7f3a") and c.ignores("renovate")
+    assert not c.ignores("j.doe") and not c.ignores("acme-agent-bot")
+    assert not c.ignores("Group_42_Bot_7f3a") and not c.ignores("renovate-bot")
+
+
+@pytest.mark.parametrize("mask", ["acme-agent-*", "*", "acme-agent-bot"])
+def test_a_mask_that_matches_the_bot_is_refused(tmp_path, mask):
+    """The runner finds its own notes by their author (markers, repeated replies): ignoring them would post again."""
+    raw = example_raw()
+    raw["code_host"]["ignore_authors"] = ["group_*_bot_*", mask]
+    with pytest.raises(ConfigError, match=r"ignore_authors must not match bot_user \(acme-agent-bot\)"):
+        load_config(write(tmp_path, raw))
+
+
+def test_a_mask_that_matches_the_approver_is_refused(tmp_path):
+    """The code review's notes are signed by the approver; a mask on it would hide the runner's own review."""
+    raw = example_raw()
+    raw["code_host"]["approver"] = {"user": "acme-review-bot", "token_env": "GITLAB_REVIEW_TOKEN"}
+    raw["code_host"]["ignore_authors"] = ["*-review-bot"]
+    with pytest.raises(ConfigError, match=r"must not match approver\.user \(acme-review-bot\)"):
+        load_config(write(tmp_path, raw))
+    raw["code_host"]["approver"] = None  # without an approver the same mask names nobody the runner needs
+    assert Config.model_validate(raw).code_host.ignore_authors == ["*-review-bot"]
+
+
+@pytest.mark.parametrize("mask", ["", "  "])
+def test_an_empty_mask_is_refused(tmp_path, mask):
+    """An empty item is a slip in the list, not a username: it is reported, not silently matched against nothing."""
+    raw = example_raw()
+    raw["code_host"]["ignore_authors"] = [mask]
+    with pytest.raises(ConfigError, match="no empty masks"):
+        load_config(write(tmp_path, raw))
+
+
 def test_secrets_from_file_not_environment(tmp_path):
     raw = example_raw()
     raw["paths"] = {"secrets": str(write_secrets(tmp_path, "YOUTRACK_TOKEN=a1\nGITLAB_TOKEN='g1'\n" + SLACK_HOOK))}

@@ -62,7 +62,7 @@ tracker:
 
 # Repositories, MRs and CI. `type`: gitlab.
 # Common to all code hosts: token_env, bot_user, git_author, exclude_repos, branch_prefix, mr_label, mr_title,
-# approver; the rest are per type.
+# approver, ignore_authors; the rest are per type.
 code_host:
   type: gitlab
   # token_env: GITLAB_TOKEN            # the variable in secrets.env with its token (each type has a default)
@@ -75,6 +75,8 @@ code_host:
   # {commit_subject} the subject of the oldest commit the MR brings in whose type is not test, chore, style, ci, build
   # or docs (else of the oldest). "{commit_subject}" suits a project whose CI checks MR titles (commitlint).
   # mr_title: "{key}: {summary}"
+  # Accounts whose MR notes the runner does not listen to (masks, e.g. a SAST scanner's); not bot_user nor approver.
+  # ignore_authors: [group_*_bot_*]
   # GitLab
   url: https://gitlab.example.com
   group: clients/acme                  # every task gets all its repositories; MRs only where something changed
