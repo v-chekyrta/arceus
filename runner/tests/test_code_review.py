@@ -2947,6 +2947,25 @@ def test_a_merge_names_the_note_where_the_last_review_left_suggestions_and_how_m
     assert "Name it clearer" not in merged_comments(w)[0] and "redirect" not in merged_comments(w)[0]
 
 
+def test_a_reply_to_the_reviews_note_leaves_it_named_once_for_its_suggestions(w):
+    """A person's reply makes a thread of the review's note, unresolved: it is named for its suggestions, not again
+    among the threads people left unresolved."""
+    publish(w)
+    ask(w)
+    write_verdict(w, findings=[{"severity": "suggestion", "text": "Name it clearer"}])
+    finish(w)
+    [(d, note)] = [(d["id"], n["id"]) for d in w.gl.discussions[1] for n in d["notes"]
+                   if n["body"].startswith("**Code review")]
+    w.gl.note(1, "reviewer", "We'll do these later", discussion=d)
+    w.gl.mrs[0]["state"] = "merged"
+    w.tick()
+    assert w.store.task("ACME-1").state == "done"
+    url = w.gl.mrs[0]["web_url"]
+    assert merged_comments(w) == [merged_text(url, "Suggestions of the last code review, not blocking:\n"
+                                                   f"- acme-platform: 1 in the review's note {url}#note_{note}")]
+    assert "do these later" not in merged_comments(w)[0] and "Name it clearer" not in merged_comments(w)[0]
+
+
 def test_a_merge_after_a_last_review_without_suggestions_names_none(w):
     """Only the newest review that judged the merge request counts: an earlier one's suggestions are behind it."""
     publish(w)

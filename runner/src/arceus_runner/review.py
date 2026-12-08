@@ -633,11 +633,13 @@ class ReviewLoop:
         """What the merge of `mrs` leaves for people to take up, as a section of the ticket's `merged` comment, or ""
         when nothing is left: the requests people made that the agent never got (_never_got), the threads people left
         unresolved on those merge requests (left_open; one the agent already answered too, as the code host shows it
-        unresolved), less those a request already names, and the suggestions the last code review of each left in its
-        note (ReviewAgent.suggestions_left). Each by where it is and who wrote it, never by what it says: a link to
-        the note or the thread, a ticket comment by its author and time, a count. The words stay where people wrote
-        them. A request on a merge request closed without merge is left out, as its threads are: what it asks about
-        was not merged; so is one whose note or comment people deleted.
+        unresolved), less those a request already names and the thread of the code review's note named for its
+        suggestions (a person's reply makes a thread of that note), and the suggestions the last code review of each
+        left in its note (ReviewAgent.suggestions_left). Each by where it is and who wrote it, never by what it says:
+        a link to the note or the thread, a ticket comment by its author and time, a count. The words stay where
+        people wrote them. A request on a merge request closed without merge is left out, as its threads are: what it
+        asks about was not merged; so is one whose note or comment people deleted, and one in a thread people
+        resolved, which is done with, as for left_open.
 
         Each merge request's notes are read once, for all three. A code host or tracker that does not answer raises
         ServiceError (_finished then writes nothing).
@@ -657,20 +659,21 @@ class ReviewLoop:
                                  + (f", {utc_text(x.created)}" if x.created else ""))
                 continue
             n = noted.get(s.id)
-            if n:
+            if n and not (n.resolvable and n.resolved):
                 asked.append(f"- {n.url} ({n.author})")
                 named.add((s.repo, s.discussion_id))
-        threads = []
-        for t in self.left_open(mrs, notes):
-            if (t.repo, t.discussion_id) not in named:
-                where = f" ({t.path}:{t.line})" if t.path and t.line else f" ({t.path})" if t.path else ""
-                threads.append(f"- {t.url}{where}")
-        suggested = []
+        suggested, reviewed = [], set()
         reviewer = self.d.reviewer
         for mr in mrs if reviewer else ():
             found = reviewer.suggestions_left(task, mr.project_id, mr.iid, notes.get(mr.repo, []))
             if found:
                 suggested.append(f"- {mr.repo}: {found[1]} in the review's note {found[0]}")
+                reviewed.add(found[0])
+        threads = []
+        for t in self.left_open(mrs, notes):
+            if (t.repo, t.discussion_id) not in named and t.url not in reviewed:
+                where = f" ({t.path}:{t.line})" if t.path and t.line else f" ({t.path})" if t.path else ""
+                threads.append(f"- {t.url}{where}")
         sections = [title + "\n" + "\n".join(lines) for title, lines in (
             ("Requests the agent never got:", asked),
             ("Threads people left unresolved:", threads),
@@ -685,7 +688,9 @@ class ReviewLoop:
         (UNADDRESSED), one used as the answer to its question or put behind a `/continue`, nor one in a round a
         person called off with `/stop` or a security reviewer rejected: people decided on those. A round dropped as
         stale (_stale) holds only CI runs and conflicts; one dropped because a merge request closed without merge
-        was reopened leaves its requests waiting for the next round (withdraw_signal), so they are here."""
+        was reopened leaves its requests waiting for the next round (withdraw_signal), so they are here. People
+        decided on one in a thread they resolved too, but only its notes show that: _still_open, which reads them,
+        does not name it."""
         waiting = self.store.signals(task.task_id, unbatched=True)
         batch = self.store.open_batch(task.task_id)
         if batch is not None:
