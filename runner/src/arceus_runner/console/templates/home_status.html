@@ -18,7 +18,8 @@
     <h2>Queue</h2>
     {% if db.error %}<p class="value unknown">Unknown</p>{% else %}
     <p class="value">{{ db.queue|length }}</p>
-    <p class="note">{% if db.queue %}{% for k in db.queue[:4] %}<a href="/tasks/{{ k }}/">{{ k }}</a>{% if db.waits.get(k) %} (waits for {{ db.waits[k]|join(", ") }}){% endif %}{{ ", " if not loop.last }}{% endfor %}{% if db.queue|length > 4 %} and {{ db.queue|length - 4 }} more{% endif %}{% if s.can_take is false %} · held{% endif %}{% else %}tickets tagged and not taken yet{% endif %}</p>
+    <p class="note">{% if db.queue %}{% for k in db.queue[:4] %}<a href="/tasks/{{ k }}/">{{ k }}</a>{% if db.waits.get(k) %} (waits for {{ db.waits[k]|join(", ") }}){% endif %}{{ ", " if not loop.last }}{% endfor %}{% if db.queue|length > 4 %} and {{ db.queue|length - 4 }} more{% endif %}{% else %}tickets tagged and not taken yet{% endif %}</p>
+    {% if s.queue_why %}<p class="note">{{ s.queue_why }}.{% if "/tasks/" in ctx.app.sections %} <a href="/tasks/">What goes first</a>{% endif %}</p>{% endif %}
     {% endif %}
   </section>
   <section class="tile">
@@ -41,8 +42,12 @@
   <div>
     {% if not db.error %}
     <h2>In work</h2>
-    {% if db.active or db.runs %}
+    {% set rv = db.lineup.holder if db.lineup.holder and db.lineup.holder.kind == "review" else none %}
+    {% if db.active or db.runs or rv %}
     <ul class="rows">
+      {% if rv %}
+      <li><span class="tag busy">Code review</span><span class="what"><a href="{{ rv.href }}">{{ rv.key }}</a> {{ rv.what }}<span class="note">has the workspace since {{ rv.since|when }}</span></span></li>
+      {% endif %}
       {% for t in db.active %}
       <li><span class="tag busy">{{ t.words }}</span><span class="what"><a href="/tasks/{{ t.key }}/">{{ t.key }}</a> {{ t.summary }}<span class="note">record changed {{ t.since|when }}{% if t.author %} · tagged by {{ t.author }}{% endif %}{% if t.url %} · <a href="{{ t.url }}" target="_blank" rel="noopener">ticket<span class="external" aria-hidden="true">↗</span><span class="sr"> (opens in a new tab)</span></a>{% endif %}</span></span></li>
       {% endfor %}

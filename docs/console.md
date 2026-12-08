@@ -111,8 +111,10 @@ While the console is on, the runner serves no report pages of its own on `qa.por
 
 What the factory does now, in one line at the top: working on a ticket (and which), running a platform test or
 an architecture review, idle, waiting on people, held by a failing health check, queued tickets that all wait for
-tickets they depend on, observing, or that the runner does not answer. Under it: whether the runner answers and
-when it last finished a pass, the queue (a ticket that waits for tickets it depends on names them), the tickets
+tickets they depend on, queued tickets behind a code review or other work, observing, or that the runner does not
+answer. Under it: whether the runner answers and when it last finished a pass, the queue (a ticket that waits for
+tickets it depends on names them, and a line says why the queue has not started: the job in the workspace and how many
+go before new tickets, with a link to **Tasks**), the tickets
 waiting on people, those in code review, what runs now, the latest test run and architecture review, the health
 checks that fail with their reason, and Claude's and Codex's subscription usage. Every ticket's key opens its page
 under **Tasks**, every run its page under **Test runs**, **Architecture** or **Advisory triage**.
@@ -130,7 +132,17 @@ runner that has not finished its first pass ("starting"), a pass that ended more
 
 **Tasks** lists the tickets the runner has queued and every task it has taken, newest change first: development,
 research, and people's merge requests it was asked to review. A queued ticket that waits for tickets it depends on
-says for which, and why each is not ready. A ticket opens at `/tasks/<KEY>/` and shows:
+says for which, and why each is not ready.
+
+Above the queue, **Workspace** shows the one job that works in the shared workspace now (a ticket's task and what it
+does, a code review and who asked for it, or a test run or architecture review) and, in the order the runner takes
+them, everything that goes before a new ticket: fixes for open merge requests (with what they carry: the code review's
+findings, comments, a failed pipeline, a merge conflict; and, while `review_debounce` runs, when they go), `/continue`
+requests, requested code reviews, and test runs or architecture reviews that work in the shared workspace. Each says
+since when it waits. Under **Queued**, one line says why the queue has not started: new work held by a failing health
+check, the job in the workspace and how many go after it, the work ahead, or the tickets they depend on.
+
+A ticket opens at `/tasks/<KEY>/` and shows:
 
 - **Why it is where it is**, in words: queued (and behind what, or waiting for tickets it depends on: each with why
   it is not ready and the parent the link is on when it is a parent's, as the ticket's last turn found them, in the

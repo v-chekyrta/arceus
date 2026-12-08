@@ -3,8 +3,30 @@
 <h1>Tasks</h1>
 <p class="lede">Every ticket the runner has taken or queued: development, research, and people's merge requests it was asked to review. Each opens on its own page with where it is and why it waits.</p>
 
+{% macro job(r) -%}
+{%- if r.key %}<a href="{{ r.href }}">{{ r.key }}</a> {{ r.what }}
+{%- elif r.n is defined and kind_paths[r.kind] in ctx.app.sections %}<a href="{{ kind_paths[r.kind] }}{{ r.n }}/">{{ r.what }}</a>
+{%- else %}{{ r.what }}{% endif -%}
+{%- endmacro %}
+
+{% if line.holder or line.ahead %}
+<h2>Workspace</h2>
+<p class="lede">One job at a time works in the shared workspace. Fixes for open merge requests go first, then a <code>/continue</code>, a requested code review and a test run or architecture review; a queued ticket starts only when none of them is left.</p>
+<ul class="rows">
+  {% if line.holder %}
+  <li><span class="tag busy">Working now</span><span class="what">{{ job(line.holder) }}{% if line.holder.since %}<span class="note">since {{ line.holder.since|when }}</span>{% endif %}</span></li>
+  {% else %}
+  <li><span class="tag quiet">Free</span><span class="what">Nothing works in it right now<span class="note">the next job below takes it on the runner's next pass</span></span></li>
+  {% endif %}
+  {% for a in line.ahead %}
+  <li><span class="tag wait">{{ "Next" if loop.first else "Then" }}</span><span class="what">{{ job(a) }}<span class="note">{% if a.quiet_at %}goes at {{ a.quiet_at|when }}, once nothing new has come in{% elif a.kind == "fixes" %}ready: goes as soon as the workspace is free{% elif a.note %}{{ a.note }}{% endif %}{% if a.since %}{{ " · " if a.quiet_at or a.kind == "fixes" or a.note }}waiting since {{ a.since|when }}{% endif %}</span></span></li>
+  {% endfor %}
+</ul>
+{% endif %}
+
 {% if queue %}
 <h2>Queued</h2>
+{% if why %}<p class="lede">{{ why[1] }}.</p>{% endif %}
 <ul class="rows">
   {% for q in queue %}
   <li><span class="tag {{ 'wait' if q.waits else 'quiet' }}">Queued</span><span class="what"><a href="/tasks/{{ q.key }}/">{{ q.key }}</a>{% if q.waits or q.url %}<span class="note">{% if q.waits %}Waits for {{ q.waits|join("; ") }}{{ " · " if q.url }}{% endif %}{% if q.url %}<a href="{{ q.url }}" target="_blank" rel="noopener">The ticket<span class="external" aria-hidden="true">↗</span><span class="sr"> (opens in a new tab)</span></a>{% endif %}</span>{% endif %}</span></li>

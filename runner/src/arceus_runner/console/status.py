@@ -19,7 +19,7 @@ import httpx
 from prometheus_client.parser import text_string_to_metric_families
 
 from arceus_runner.config import Config
-from arceus_runner.db import ACTIVE_STATES, RUN_HOLDS, RUN_UNDER_WAY, ReviewStore
+from arceus_runner.db import ACTIVE_STATES, RUN_HOLDS, RUN_UNDER_WAY, ReviewStore, Task
 
 # A pass ends at least every poll interval; this long without one means the loop is stuck in a call.
 STUCK_AFTER = 15 * 60
@@ -29,6 +29,134 @@ RUN_WORDS = {"qa": ("Platform test", "Testing the platform"),
 STATE_WORDS = {"claimed": "Starting", "dispatched": "Agent working", "publishing": "Opening merge requests",
                "needs_input": "Question for people", "security_hold": "Held by the security screen",
                "code_review": "In code review", "failed": "Failed", "done": "Done", "stopped": "Stopped"}
+
+
+# What a fix waiting for the agent carries, by its signals' kind (review.py).
+FIX_WORDS = {"code_review": "the code review's findings", "review": "comments on the merge request",
+             "ci": "a failed pipeline", "conflict": "a merge conflict", "ticket": "new comments on the ticket",
+             "moved": "commits pushed to its branch", "closed": "a merge request closed by people"}
+
+
+def _iso(dt: datetime) -> str:
+    return dt.astimezone(UTC).isoformat()
+
+
+def _parse(text: str | None) -> datetime | None:
+    try:
+        at = datetime.fromisoformat(text) if text else None
+    except ValueError:
+        return None
+    return at.replace(tzinfo=UTC) if at and at.tzinfo is None else at
+
+
+def _doing(store: ReviewStore, t: Task) -> str:
+    """What a ticket's task in the workspace is doing, in a few words."""
+    if t.state == "dispatched" and t.mr_urls not in ("", "[]"):
+        sent = store.last_sent_batch(t.task_id)
+        started, at = _parse(t.attempt_started), _parse(sent.sent_at if sent else None)
+        if started and at and abs((started - at).total_seconds()) < 60:
+            return "fixing what came back on its merge requests"
+        return "working on it again"
+    return STATE_WORDS.get(t.state, t.state).lower()
+
+
+def lineup(store: ReviewStore, cfg: Config, now: datetime | None = None) -> dict:
+    """Who has the shared workspace now and what takes it before the next new ticket, in the runner's own order
+    (loop.Runner.tick): fixes for open MRs, `/continue`, requested code reviews, background runs in the shared
+    workspace. One job at a time works there, and a new ticket starts only when none of these is left.
+
+    {"holder": row or None, "ahead": [rows]}; a row is {kind, key, href, what, since, note}, and one ahead also has
+    `short` (its name alone, for a sentence). A fix still inside
+    `review_debounce` is ahead too: the runner keeps the workspace for it (Workspace.fixes_first)."""
+    now = now or datetime.now(UTC)
+    holder = None
+    review = store.review_holding()
+    run = store.run_holding()
+    active = store.tasks(*ACTIVE_STATES)
+    if review is not None:
+        holder = {"kind": "review", "key": review.task_id, "href": f"/tasks/{review.task_id}/",
+                  "what": f"code review {review.n}" + (f", asked by {review.author}" if review.author else ""),
+                  "since": review.started_at or review.updated_at, "note": ""}
+    elif run is not None:
+        holder = {"key": "", "href": "", "what": f"{RUN_WORDS.get(run.kind, (run.kind,))[0]}, run {run.n}",
+                  "since": run.started_at or run.created_at, "note": "", "kind": run.kind, "n": run.n}
+    elif active:
+        t = active[0]
+        holder = {"kind": "task", "key": t.task_id, "href": f"/tasks/{t.task_id}/", "what": _doing(store, t),
+                  "since": t.attempt_started or t.updated_at, "note": ""}
+
+    ahead = []
+    debounce = cfg.schedule.review_debounce
+    for t in store.fixes_waiting():
+        pending = store.signals(t.task_id, unbatched=True)
+        batch = store.open_batch(t.task_id)
+        kinds = list(dict.fromkeys(s.kind for s in [*pending, *(store.signals(t.task_id, batch.id) if batch else [])]))
+        newest = max((at for s in pending if (at := _parse(s.seen_at))), default=None)
+        first = min((at for s in pending if (at := _parse(s.seen_at))), default=_parse(batch.created_at if batch else None))
+        quiet_at = newest + debounce if newest and not batch else None
+        ahead.append({"key": t.task_id, "href": f"/tasks/{t.task_id}/", "kind": "fixes",
+                      "short": f"Fixes for {t.task_id}'s merge requests",
+                      "what": "fixes for its merge requests: " + ", ".join(FIX_WORDS.get(k, k) for k in kinds),
+                      "since": _iso(first) if first else "", "note": "",
+                      # Still inside review_debounce: the fixes go once nothing new has come in until then.
+                      "quiet_at": _iso(quiet_at) if quiet_at and quiet_at > now else ""})
+    # The MR poll goes through them oldest task first and sends the first one ready: those still inside
+    # review_debounce go after every ready one.
+    ahead.sort(key=lambda a: bool(a["quiet_at"]))
+    for _, task_id, _ in store.pending_continues():
+        t = store.task(task_id)
+        if t is None or t.state == "security_hold":
+            continue
+        ahead.append({"key": task_id, "href": f"/tasks/{task_id}/", "kind": "continue", "what": "/continue asked",
+                      "short": f"A /continue on {task_id}",
+                      "since": "", "note": ""})
+    for r in store.reviews("pending"):
+        t = store.task(r.task_id)
+        if t is None or t.state == "security_hold":
+            continue
+        note = "" if t.state in ("code_review", "needs_input", "failed") else "waits for the agent's own round to end"
+        ahead.append({"key": r.task_id, "href": f"/tasks/{r.task_id}/", "kind": "review",
+                      "short": f"Code review {r.n} of {r.task_id}",
+                      "what": f"code review {r.n}" + (f", asked by {r.author}" if r.author else ""),
+                      "since": datetime.fromtimestamp(r.asked_at_ms / 1000, UTC).isoformat() if r.asked_at_ms else "",
+                      "note": note})
+    own = {"qa": cfg.qa.workspace}
+    for r in store.runs(None, "pending"):
+        if r.stop_requested or own.get(r.kind):
+            continue  # stopping, or works in a folder of its own: tickets do not wait for it
+        ahead.append({"key": "", "href": "", "kind": r.kind, "n": r.n,
+                      "short": f"{RUN_WORDS.get(r.kind, (r.kind,))[0]}, run {r.n}",
+                      "what": f"{RUN_WORDS.get(r.kind, (r.kind,))[0]}, run {r.n}" +
+                              (f", asked by {r.requested_by}" if r.requested_by and r.requested_by != "schedule" else ""),
+                      "since": r.created_at, "note": ""})
+    return {"holder": holder, "ahead": ahead}
+
+
+def label(row: dict) -> str:
+    """A lineup row as one phrase: "GH-12: code review 2, asked by j.doe"."""
+    return f"{row['key']}: {row['what']}" if row.get("key") else row["what"][:1].upper() + row["what"][1:]
+
+
+def queue_words(line: dict, queued: int, waiting: int, can_take: bool | None) -> tuple[str, str] | None:
+    """Why the queued tickets have not started, as (tone, sentence), or None with nothing queued. In the order the
+    runner decides: new work held at all, the workspace taken, work that goes before new tickets, tickets that wait
+    for others."""
+    if not queued:
+        return None
+    n = f"{queued} queued"
+    ahead = len(line["ahead"])
+    first = f"{ahead} job{'s' if ahead != 1 else ''} that go{'es' if ahead == 1 else ''} before new tickets"
+    if can_take is False:
+        return "wait", f"{n}, but new work is held while a health check fails"
+    if line["holder"] and ahead:
+        return "busy", f"{n}: the workspace is busy ({label(line['holder'])}), then {first}"
+    if line["holder"]:
+        return "busy", f"{n}: the next one starts when {label(line['holder'])} is done"
+    if ahead:
+        return "busy", f"{n}, behind {first}"
+    if waiting == queued:
+        return "wait", f"{n}, {'each ' if queued != 1 else ''}waiting for tickets it depends on"
+    return "busy", f"{n}: the next one starts on the runner's next pass"
 
 
 @dataclass
@@ -136,6 +264,7 @@ def read_store(cfg: Config, issue_url=None) -> dict:
                                 "findings": len(result.get("findings") or []), "summary": result.get("summary") or ""}
         findings = store.findings("open")
         health = store.state("health")
+        line = lineup(store, cfg)
         return {
             "health": health[0] if health else {},
             "active": [_task(t, issue_url) for t in active],
@@ -143,6 +272,7 @@ def read_store(cfg: Config, issue_url=None) -> dict:
             "review": [_task(t, issue_url) for t in review],
             "failed": [_task(t, issue_url) for t in failed],
             "queue": queue,
+            "lineup": line,
             "waits": {key: [w.key for w in ws] for key, ws in store.dependency_waits().items()},
             "runs": [{"kind": r.kind, "n": r.n, "state": r.state, "holds": r.state in RUN_HOLDS,
                       "label": RUN_WORDS[r.kind][0], "doing": RUN_WORDS[r.kind][1], "since": r.started_at or r.created_at,
@@ -206,13 +336,10 @@ def snapshot(cfg: Config, issue_url=None, now: float | None = None) -> dict:
     elif any(r["holds"] for r in db["runs"]):
         r = next(r for r in db["runs"] if r["holds"])
         tone, words = "busy", f"{r['doing']}, run {r['n']}"
-    elif db["queue"] and m.can_take is False:
-        tone, words = "wait", f"{len(db['queue'])} queued, but new work is held while a health check fails"
-    elif db["queue"] and len(db["waits"]) == len(db["queue"]):
-        n = len(db["queue"])
-        tone, words = "wait", f"{n} queued, {'each ' if n != 1 else ''}waiting for tickets it depends on"
     elif db["queue"]:
-        tone, words = "busy", f"{len(db['queue'])} queued: the next one starts on the runner's next pass"
+        tone, words = queue_words(db["lineup"], len(db["queue"]), len(db["waits"]), m.can_take)
+    elif db["lineup"]["holder"]:
+        tone, words = "busy", label(db["lineup"]["holder"])
     elif db["waiting"]:
         n = len(db["waiting"])
         tone, words = "wait", f"Waiting on people: {n} ticket{'s' if n != 1 else ''}"
@@ -234,5 +361,6 @@ def snapshot(cfg: Config, issue_url=None, now: float | None = None) -> dict:
                           if resets else ""})
     # Health and usage are known once the runner answers and has finished a pass; before that they are not.
     known = m.answered and not starting
-    return {"tone": tone, "words": words, "runner": runner, "mode": mode, "version": m.version, "known": known,
+    why = None if db.get("error") else queue_words(db["lineup"], len(db["queue"]), len(db["waits"]), m.can_take)
+    return {"tone": tone, "words": words, "queue_why": why[1] if why else "", "runner": runner, "mode": mode, "version": m.version, "known": known,
             "metrics": m, "failing": failing, "db": db, "usage": usage, "can_take": m.can_take}

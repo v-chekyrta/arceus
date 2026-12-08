@@ -262,3 +262,23 @@ def test_grafana_opens_in_a_new_tab_and_the_footer_names_no_version(world):
     others = [a for a in _re.findall(r'<a href="(/[^"]*)"([^>]*)>', page) if not a[0].startswith("/grafana/")]
     assert others and all("target=" not in attrs for _, attrs in others)  # the console's own pages: same tab
     assert '<footer class="foot">Arceus Console</footer>' in page and "0.1.0" not in page
+
+
+def test_a_queue_behind_a_code_review_says_so_and_the_review_shows_as_in_work(world):
+    """Not "the next one starts on the runner's next pass" while a code review has the workspace and fixes wait."""
+    from datetime import UTC, datetime
+    world.metrics_text = metrics()
+    s = ReviewStore(world.db)
+    task(s, "ACME-35", "code_review", "Authoring sidebar")
+    task(s, "ACME-44", "code_review", "Certificate template")
+    s.add_review("ACME-35", "c-1", "ihor", int(time.time() * 1000), "")
+    s.update_review("ACME-35.review-1", state="running", started_at=datetime.now(UTC).isoformat())
+    s.add_signal("s-1", "ACME-44", "code_review", "bot", "findings", "2026-12-08T17:00:00+00:00")
+    s.record_trigger("ACME-60", "tag-1", "ivan", True, 1)
+    s.close()
+    page = home(world)
+    assert "1 queued: the workspace is busy (ACME-35: code review 1, asked by ihor), then 1 job that goes before " \
+           "new tickets" in page
+    assert "next pass" not in page
+    work = page.split("<h2>In work</h2>")[1].split("</ul>")[0]
+    assert "Code review" in work and "ACME-35" in work and "Nothing is running" not in work

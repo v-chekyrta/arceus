@@ -975,3 +975,38 @@ def test_calls_without_a_description_never_read_as_no_calls(w):
     text = text_of(progress_of(page(w, "/tasks/ACME-12/")))
     assert "Latest agent actions (3 tool calls in this attempt)" in text
     assert "None of them has a description to show." in text and "No tool calls" not in text
+
+
+def test_the_tasks_page_says_what_has_the_workspace_and_what_goes_before_the_queue(w):
+    """The queue stood still behind code reviews and fixes: the page names each, in the order the runner takes them
+    (fixes for open MRs, `/continue`, requested code reviews, runs in the shared workspace)."""
+    from datetime import UTC, datetime, timedelta
+    now = datetime.now(UTC)
+    s = w.store
+    for key in ("ACME-35", "ACME-22", "ACME-44", "ACME-50"):
+        task(s, key, "code_review", f"Ticket {key}")
+    s.add_review("ACME-35", "c-1", "ihor", int(time.time() * 1000) - 60_000, "")
+    s.update_review("ACME-35.review-1", state="running", started_at=(now - timedelta(minutes=3)).isoformat())
+    s.add_signal("s-1", "ACME-22", "conflict", "gitlab", "conflicts", (now - timedelta(hours=2)).isoformat(), repo="r")
+    s.add_signal("s-2", "ACME-44", "code_review", "bot", "findings", (now - timedelta(minutes=1)).isoformat())
+    s.add_review("ACME-50", "c-2", "ihor", int(time.time() * 1000), "")
+    w.store.add_run("arch", "command", "ops")
+    s.record_trigger("ACME-60", "tag-1", "ivan", True, 1)
+    s.record_trigger("ACME-61", "tag-2", "ivan", True, 2)
+    html = page(w, "/tasks/")
+    work = text_of(html.split("<h2>Workspace</h2>")[1].split("<h2>Queued</h2>")[0])
+    assert "Working now ACME-35 code review 1, asked by ihor" in work
+    order = [work.index(x) for x in ("ACME-22 fixes for its merge requests: a merge conflict",
+                                     "ACME-44 fixes for its merge requests: the code review's findings",
+                                     "ACME-50 code review 1, asked by ihor", "Architecture review, run 1")]
+    assert order == sorted(order)
+    assert "Next ACME-22" in work and "ready: goes as soon as the workspace is free" in work
+    assert "goes at" in work.split("ACME-44")[1].split("ACME-50")[0]       # still inside review_debounce
+    queued = text_of(html.split("<h2>Queued</h2>")[1].split("<h2>Taken</h2>")[0])
+    assert "2 queued: the workspace is busy (ACME-35: code review 1, asked by ihor), then 4 jobs that go before " \
+           "new tickets." in queued
+    assert 'data-reason="workspace"' in page(w, "/tasks/ACME-60/")
+    s.update_review("ACME-35.review-1", state="done", outcome="approved")   # the workspace is free: the fixes are next
+    assert "Fixes for ACME-22's merge requests goes first" in text_of(page(w, "/tasks/ACME-60/"))
+    queued = text_of(page(w, "/tasks/").split("<h2>Queued</h2>")[1])
+    assert "2 queued, behind 4 jobs that go before new tickets." in queued

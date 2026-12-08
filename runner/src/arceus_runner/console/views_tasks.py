@@ -132,21 +132,11 @@ def _continue_until(cfg: Config, task) -> str:
 
 
 def _ahead(store: ReviewStore, cfg: Config) -> str:
-    """What the runner starts before a queued ticket (delivery.maybe_start): people's comments for an open MR, a
-    `/continue`, a code review or a test run or architecture review waiting. Not a test run that will work in a folder
-    of its own (qa.workspace): it starts beside the ticket."""
-    if store.has_pending_review():
-        return "Review comments for an open merge request"
-    if store.pending_continues():
-        return "A /continue on another ticket"
-    review = next(iter(store.reviews("pending")), None)
-    if review:
-        return f"Code review {review.n} of {review.task_id}"
-    run = next((r for r in store.runs(None, "pending") if not (r.kind == "qa" and cfg.qa.workspace is not None)),
-               None)
-    if run:
-        return f"{status.RUN_WORDS[run.kind][0]}, run {run.n}"
-    return ""
+    """The first of the work the runner starts before a queued ticket, in words (status.lineup, in the runner's
+    order): fixes for an open MR, a `/continue`, a code review or a test run or architecture review in the shared
+    workspace. Not a test run that will work in a folder of its own (qa.workspace): it starts beside the ticket."""
+    ahead = status.lineup(store, cfg)["ahead"]
+    return ahead[0]["short"] if ahead else ""
 
 
 def _progress(cfg: Config, store: ReviewStore, task, now: float, why: dict, view: dict | None,
@@ -278,6 +268,7 @@ def index(ctx: Ctx) -> Response:
         issue = links.issue_url(cfg)
         queue = [d.issue_key for d in store.accepted_untaken()]
         waits = store.dependency_waits()
+        line = status.lineup(store, cfg)
         rows = sorted(store.tasks(), key=lambda t: t.updated_at or "", reverse=True)
         total = len(rows)
         tasks = [{"key": t.task_id, "summary": t.summary, "state": t.state,
@@ -287,7 +278,8 @@ def index(ctx: Ctx) -> Response:
     finally:
         store.close()
     known = {t["key"] for t in tasks}
-    return ctx.render("tasks.html", title="Tasks", tasks=tasks, total=total, limit=LIST_LIMIT,
+    why = status.queue_words(line, len(queue), len(waits), status.read_metrics(cfg).can_take) if queue else None
+    return ctx.render("tasks.html", title="Tasks", tasks=tasks, total=total, limit=LIST_LIMIT, line=line, why=why,
                       queue=[{"key": k, "url": issue(k), "known": k in known,
                               "waits": [waiting_line(w) for w in waits.get(k, [])]} for k in queue])
 
