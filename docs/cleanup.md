@@ -18,6 +18,7 @@ A test run in a folder of its own (`qa.workspace`, [qa.md](qa.md)) never holds t
 | images | built with a finished task's label, when no container uses them; by age, untagged images and, if enabled, tagged ones (below) | images a container uses, stopped ones included; `arceus.keep=true`, `protect.images`, a protected compose project's images |
 | repositories | uncommitted files on a finished task's branch go to `git stash` (`arceus-cleanup …`); the task's local branch once the host has its commits or it is exactly what was published to a merged MR | ignored files (`node_modules`, builds); anything on a branch that is no finished task's |
 | processes | dev servers started in the workspace while a finished task held it, with no `tmux`, `claude` or `codex` above them | anything below a live session |
+| temporary folder | the run user's folders agents' tools leave in `/tmp`, once unused (below) | anything else in `/tmp`; another user's folders |
 
 **A task left waiting.** A merge request can wait days for review, and its containers and test databases wait with it. With `release_after` (say `3d`), a task that waits that long with no work loses what can be made again. Owning something does not prove that, so for a waiting task the rules ask for a mark:
 
@@ -59,12 +60,22 @@ A volume no task's container was seen using (a person's, another project's, a co
 - `docker builder prune` cleans the builder `docker builder` points to: the daemon's own, unless someone selected another one with `docker buildx use`. `docker system df` counts the same one.
 - The report says what each rule freed as Docker counts it (`freed_by_rule`; Grafana: `runner_cleanup_rule_freed_bytes{rule}`): for the build cache, what the prune said it reclaimed; for images, Docker's image total before the rule's first removal minus after its last, with a shared layer counted once. A rule that removed nothing says 0; a prune that failed or was cut short says nothing, since part of it may have gone. `runner_cleanup_freed_bytes` stays the change of free disk space over the whole pass.
 
+**The temporary folder.** Claude Code keeps a scratchpad per session in `/tmp/claude-<uid>/s/` and a folder per project beside it, and headless Chrome (the browser MCP, Puppeteer, Playwright) a profile of about 100 MB per launch (`puppeteer_dev_chrome_profile-*`, `playwright_chromiumdev_profile-*`, `.com.google.Chrome.*`). Nothing removes them when the session or the browser ends, so they pile up by gigabytes a day; where `/tmp` is kept in memory (Ubuntu 25.10 and later mount it as `tmpfs`, half the RAM) they take the memory with them. Nothing in them names a task, so they go by these rules alone, in every pass, a busy day's independent one too:
+
+- only folders of those kinds, owned by the user the runner runs as;
+- nothing in the folder has changed for `tmp_after` (12 h; `null` keeps them all);
+- no process of the program that makes such a folder (`claude`, `chrome`) and is still running started before that last change: whatever made the folder started before it was made, so it is not among them;
+- no process of this user works in it or names it on its command line, and no container, running or stopped, mounts it or a folder above it;
+- the processes and the containers could be read: without `/proc` or with Docker not answering, every folder stays.
+
+Each folder is checked again right before it goes, and removed as the `.arceus` folders are. One holding folders another user made (a container that ran as root and wrote into a bind mount) is only reported with its size: the runner cannot remove them, a person or `systemd-tmpfiles` (10 days for `/tmp` on Ubuntu) can.
+
 Everything else is **reported**, never removed, for a person to clean by hand: unlabelled containers and volumes, empty networks, unused tagged images by size, untagged images younger than `dangling_images_after` and anonymous volumes nobody can be tied to or not yet unused for `orphaned_volumes_after` (counts), and files beside the repositories in the workspace. A name that spells a task (`shop7173-mysql`) is shown as a hint, never as proof. `arceus-runner cleanup --last` shows the full report; Grafana counts it. With `llm: advise` Claude (no tools) adds a one-line opinion to each reported item.
 
 **When.** Inside the runner's tick, so nothing switches the workspace meanwhile:
 
 - the workspace has been free with no work waiting for `idle_after`, and the last full pass is `min_interval` old;
-- `force_every` (24 h) without a pass: a full pass at the first free moment, before the next ticket; while a task works all day, an independent pass that touches only labelled non-compose objects and `.arceus` folders of finished tasks;
+- `force_every` (24 h) without a pass: a full pass at the first free moment, before the next ticket; while a task works all day, an independent pass that touches only labelled non-compose objects, `.arceus` folders of finished tasks and the temporary folder;
 - low disk (`disk_free` warns or fails): a pass every `retry_after`;
 - never while Bulava still has a live session for a task the runner sees as waiting, or does not answer.
 

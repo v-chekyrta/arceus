@@ -20,10 +20,12 @@ from __future__ import annotations
 import contextlib
 import os
 import signal
+import tempfile
 import threading
 import time
 from collections.abc import Callable
 from datetime import UTC, datetime
+from pathlib import Path
 
 from arceus_runner import __version__
 from arceus_runner import bulava as bulava_mod
@@ -502,7 +504,8 @@ def make_cleanup(cfg: Config, store: TaskStore, events: EventLog, engine: Engine
                                cfg.cleanup.llm_timeout.total_seconds())
     # Local git only (status, stash, branches): no credentials.
     git = Git(None, cfg.code_host.git_author.name, cfg.code_host.git_author.email)
-    return Cleanup(cfg, store, events, docker=Docker(), git=git, engine=engine, advise=advise)
+    return Cleanup(cfg, store, events, docker=Docker(), git=git, engine=engine, advise=advise,
+                   tmp_root=Path(tempfile.gettempdir()))
 
 
 def run(cfg: Config, secrets: Secrets, once: bool = False, config_sha: str | None = None) -> int:

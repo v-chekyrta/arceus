@@ -772,6 +772,10 @@ class CleanupConfig(Strict):
     stash: bool = True       # uncommitted leftovers on a finished task's branch go to `git stash`
     branches: bool = True    # local branches of finished tasks, when the code host has their commits
     processes: bool = True   # dev servers whose agent session is gone
+    # The run user's folders in the temporary folder that agents' tools leave behind: Claude Code's session
+    # scratchpads and per-project folders (`claude-<uid>/`), headless Chrome profiles. One goes once nothing in it
+    # has changed this long and no process of its program still running started before that change. None: kept.
+    tmp_after: Duration | None = timedelta(hours=12)
     # advise: Claude (no tools) comments on what the rules cannot place. YAML reads a bare `off` as false.
     llm: Annotated[Literal["off", "advise"], BeforeValidator(lambda v: "off" if v is False else v)] = "off"
     llm_model: str = Field(default="auto", pattern=MODEL_NAME)
@@ -790,6 +794,13 @@ class CleanupConfig(Strict):
     def _image_age(cls, v: timedelta | None) -> timedelta | None:
         if v is not None and v < timedelta(days=1):
             raise ValueError("at least 1d: what goes is downloaded and built again by the next task")
+        return v
+
+    @field_validator("tmp_after")
+    @classmethod
+    def _tmp_after(cls, v: timedelta | None) -> timedelta | None:
+        if v is not None and v < timedelta(hours=1):
+            raise ValueError("at least 1h: a session's scratchpad can sit unchanged while it waits for a build")
         return v
 
     @field_validator("orphaned_volumes_after")

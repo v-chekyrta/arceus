@@ -64,6 +64,29 @@ def tree_size(path: Path, out_of_time: Callable[[], bool] = lambda: False) -> in
     return total
 
 
+@dataclass(frozen=True)
+class TreeStats:
+    bytes: int
+    changed: float       # the newest modification time of the folder or anything below it (epoch seconds)
+    foreign: int         # folders below it this user does not own: what a container running as root made
+
+
+def tree_stats(path: Path, out_of_time: Callable[[], bool] = lambda: False) -> TreeStats:
+    st = path.lstat()
+    total, newest, foreign, me = 0, st.st_mtime, 0, os.getuid()
+    for e in _entries(path, out_of_time):
+        try:
+            s = e.stat(follow_symlinks=False)
+        except OSError:
+            continue
+        newest = max(newest, s.st_mtime)
+        if e.is_dir(follow_symlinks=False):
+            foreign += s.st_uid != me
+        else:
+            total += s.st_size
+    return TreeStats(total, newest, foreign)
+
+
 # -- processes -------------------------------------------------------------------------------------
 
 
@@ -132,6 +155,42 @@ def scan_processes(roots: tuple[str, ...], proc: Path = Path("/proc"),
     return out
 
 
+@dataclass(frozen=True)
+class Running:
+    """One of this user's processes, anywhere: what may still use a folder in the temporary folder."""
+    comm: str
+    started: datetime
+    cwd: str
+    cmd: str
+
+
+def own_processes(proc: Path = Path("/proc"), out_of_time: Callable[[], bool] = lambda: False) -> list[Running] | None:
+    """Every process of this user, with when it started. None when /proc cannot be read (not Linux): then nobody
+    can say a folder is unused."""
+    try:
+        btime = int(next(line.split()[1] for line in (proc / "stat").read_text().splitlines()
+                         if line.startswith("btime")))
+    except (OSError, StopIteration, ValueError):
+        return None
+    hz, me, out = os.sysconf("SC_CLK_TCK"), os.getuid(), []
+    for n, d in enumerate(proc.iterdir(), 1):
+        if n % 128 == 0 and out_of_time():
+            raise TimeoutError(f"processes: {OUT_OF_TIME}")
+        if not d.name.isdigit():
+            continue
+        try:
+            if d.stat().st_uid != me:
+                continue
+            s = _stat(int(d.name), proc)
+            cwd = os.readlink(d / "cwd")
+            cmd = (d / "cmdline").read_bytes().replace(b"\0", b" ").decode(errors="replace").strip()
+        except OSError:
+            continue
+        if s:
+            out.append(Running(s[1], datetime.fromtimestamp(btime + s[2] / hz, UTC), cwd, cmd))
+    return out
+
+
 def kill_process(p: Proc, wait: float = 10, proc: Path = Path("/proc")) -> str:
     """SIGTERM, then SIGKILL, to exactly this process: a pid handle taken after checking its start time, so a
     pid reused by another process is never signalled."""
@@ -195,7 +254,7 @@ def remove_tree(path: Path, parent: Path, it: Item | None = None, *,
     if not stat.S_ISDIR(st.st_mode):
         return kept("not a plain folder")
     if os.path.realpath(path.parent) != os.path.normpath(parent):
-        return kept("its parent is not the workspace's .arceus folder")
+        return kept("its parent is not the folder it was planned in")
     try:
         parent_st = os.stat(parent)
     except FileNotFoundError:

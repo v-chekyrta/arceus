@@ -19,7 +19,7 @@ from arceus_runner.dockerops import DockerError
 from arceus_runner.engine import EngineError
 from arceus_runner.events import EventLog
 from arceus_runner.gitops import Git
-from arceus_runner.machine import Proc, kill_process, remove_tree, scan_processes
+from arceus_runner.machine import Proc, Running, TreeStats, kill_process, remove_tree, scan_processes
 from arceus_runner.metrics import Metrics
 
 from .conftest import FakeClock, example_raw, providers, read_events
@@ -61,6 +61,9 @@ class World:
         self.docker = FakeDocker()
         self.engine = FakeEngine()
         self.procs: list[Proc] = []
+        self.sys_tmp = tmp / "systmp"  # stands for /tmp: the real one is never looked at by a test
+        self.sys_tmp.mkdir(exist_ok=True)
+        self.running: list[Running] | None = []
         self.killed: list[int] = []
         self.advice = None
         self.store = ReviewStore(self.cfg.paths.db)
@@ -78,7 +81,8 @@ class World:
         return Cleanup(self.cfg, self.store, self.events, docker=self.docker,
                        git=Git(None, "ACME Agent", "bot@example.com"), engine=self.engine,
                        advise=(lambda ctx: self.advice(ctx)) if self.advice else None,
-                       now=lambda: self.now, mono=self.mono, procs=lambda roots: self.procs, kill=kill)
+                       now=lambda: self.now, mono=self.mono, procs=lambda roots: self.procs, kill=kill,
+                       tmp_root=self.sys_tmp, running=lambda: self.running)
 
     def task(self, key: str, state: str, *, branch: str | None = None, updated: datetime | None = None,
              failed_at: datetime | None = None, repo: str = "") -> None:
@@ -2543,3 +2547,149 @@ def test_an_image_removal_that_never_began_frees_0(world):
     world.cleanup.execute("r1", items, errors := [], deadline=world.mono() - 1)
     assert [i.result for i in items] == ["skipped"] and "error" not in items[0].detail
     assert world.cleanup.freed_by_rule == {"dangling_images": 0} and errors == ["out of time"]
+
+
+# -- what agents' tools leave in the temporary folder ----------------------------------------------
+
+
+def leftover(w: World, rel: str, changed: datetime, files: int = 2) -> Path:
+    """A folder below the stand-in /tmp whose newest change is `changed`."""
+    d = w.sys_tmp / rel
+    d.mkdir(parents=True, exist_ok=True)
+    for n in range(files):
+        (d / f"f{n}").write_bytes(b"x" * 100)
+    for p in [*d.rglob("*"), d]:
+        os.utime(p, (changed.timestamp(), changed.timestamp()))
+    return d
+
+
+def claude_dir(w: World, name: str) -> str:
+    return f"claude-{os.getuid()}/{name}"
+
+
+def test_a_finished_sessions_scratchpad_and_chrome_profile_go_from_the_temporary_folder(world):
+    old = world.now - timedelta(hours=13)
+    pad = leftover(world, claude_dir(world, "s/111"), old)
+    project = leftover(world, claude_dir(world, "-home-arceus-workspace"), old)
+    profile = leftover(world, "puppeteer_dev_chrome_profile-AbC123", old)
+    chrome = leftover(world, ".com.google.Chrome.xYz", old)
+    other = leftover(world, "not-an-agents-folder", old)
+    # A claude and a chrome started after every one of them changed: none of them made these.
+    world.running = [Running("claude", world.now - timedelta(hours=1), "/home/arceus/workspace", "claude --x"),
+                     Running("chrome", world.now - timedelta(hours=1), "/", "chrome --user-data-dir=/elsewhere")]
+    result = world.cleanup.run("full", "test")
+    for d in (pad, project, profile, chrome):
+        assert world.items(result)[str(d.resolve())] == ("delete", "done"), result["planned"]
+        assert not d.exists()
+    assert other.exists()  # not a kind the rule knows: never looked at
+    assert (world.sys_tmp / claude_dir(world, "s")).is_dir()  # the scratchpads' own folder stays
+
+
+def test_a_temporary_folder_that_may_still_be_in_use_stays(world):
+    old = world.now - timedelta(hours=13)
+    fresh = leftover(world, claude_dir(world, "s/fresh"), world.now - timedelta(hours=2))
+    live = leftover(world, claude_dir(world, "s/live"), old)
+    named = leftover(world, "puppeteer_dev_chrome_profile-live", old)
+    worked_in = leftover(world, claude_dir(world, "s/cwd"), old)
+    mounted = leftover(world, claude_dir(world, "s/mounted"), old)
+    world.running = [
+        # started before `live` last changed: it may be the session that made it
+        Running("claude", old - timedelta(minutes=5), "/home/arceus/workspace", "claude"),
+        Running("node", world.now, str(worked_in.resolve() / "sub"), "node server.js"),
+        Running("chrome-devtools", world.now, "/", f"chrome --user-data-dir={named.resolve()}"),
+    ]
+    world.docker.add("devserver", status="running", created=world.now, binds=(str(mounted.resolve() / "src"),))
+    result = world.cleanup.run("full", "test")
+    planned = world.items(result)
+    for d in (fresh, live, named, worked_in, mounted):
+        assert str(d.resolve()) not in planned and d.exists(), d
+
+
+def test_temporary_folders_are_kept_when_processes_or_containers_cannot_be_read(world):
+    pad = leftover(world, claude_dir(world, "s/1"), world.now - timedelta(days=2))
+    world.running = None  # no /proc: nobody can say it is unused
+    result = world.cleanup.run("full", "test")
+    assert result["status"] == "succeeded" and str(pad.resolve()) not in world.items(result)
+    world.running = []
+    world.docker.containers = lambda: (_ for _ in ()).throw(DockerError("docker ps: daemon down"))
+    result = world.cleanup.run("full", "test")
+    assert result["status"] == "partial" and not any("Error" in e for e in result["errors"]), result["errors"]
+    assert pad.exists()
+
+
+def test_a_temporary_folder_is_asked_about_again_right_before_it_goes(world):
+    pad = leftover(world, claude_dir(world, "s/1"), world.now - timedelta(hours=13))
+    calls = []
+
+    def running():
+        calls.append(1)
+        # the plan sees nothing; by the time it is removed a container mounts it
+        if len(calls) > 1:
+            world.docker.add("late", status="running", created=world.now, binds=(str(pad.resolve()),))
+        return []
+    world.cleanup.running = running
+    result = world.cleanup.run("full", "test")
+    assert world.items(result)[str(pad.resolve())] == ("delete", "kept")
+    assert pad.exists()
+
+
+def test_a_temporary_folder_with_folders_of_another_user_is_only_reported(world, monkeypatch):
+    pad = leftover(world, claude_dir(world, "s/1"), world.now - timedelta(hours=13))
+    real = __import__("arceus_runner.cleanup", fromlist=["tree_stats"]).tree_stats
+    monkeypatch.setattr("arceus_runner.cleanup.tree_stats",
+                        lambda p, out=None: TreeStats(**{**vars(real(p, out or (lambda: False))), "foreign": 3}))
+    result = world.cleanup.run("full", "test")
+    assert str(pad.resolve()) in world.unknown(result) and pad.exists()
+    assert "another user" in next(i["why"] for i in result["unknown"] if i["name"] == str(pad.resolve()))
+    # and one a container fills with root's folders between the plan and the removal stays too
+    looks = []
+
+    def stats(p, out=None):
+        looks.append(p)
+        return TreeStats(**{**vars(real(p, out or (lambda: False))), "foreign": 0 if len(looks) == 1 else 1})
+    monkeypatch.setattr("arceus_runner.cleanup.tree_stats", stats)
+    result = world.cleanup.run("full", "test")
+    assert world.items(result)[str(pad.resolve())] == ("delete", "kept") and pad.exists()
+
+
+def test_a_busy_day_cleans_the_temporary_folder_too(world):
+    pad = leftover(world, claude_dir(world, "s/1"), world.now - timedelta(hours=13))
+    world.task("ACME-1", "dispatched")
+    holder = world.store.task("ACME-1")
+    result = world.cleanup.run("independent", "test", holder)
+    assert world.items(result)[str(pad.resolve())] == ("delete", "done")
+
+
+def test_the_temporary_folder_rule_can_be_turned_off_and_never_runs_without_a_folder(tmp_path):
+    w = World(tmp_path, tmp_after=None)
+    try:
+        pad = leftover(w, claude_dir(w, "s/1"), w.now - timedelta(days=2))
+        w.cleanup.run("full", "test")
+        assert pad.exists()
+        w.cfg = config(tmp_path)
+        bare = Cleanup(w.cfg, w.store, w.events, docker=w.docker, git=Git(None, "A", "a@a"),
+                       now=lambda: w.now, mono=w.mono, procs=lambda roots: [], running=lambda: [])
+        bare.run("full", "test")  # no tmp_root: only the runner's own loop looks at /tmp
+        assert pad.exists()
+    finally:
+        w.close()
+    with pytest.raises(Exception, match="at least 1h"):
+        config(tmp_path, tmp_after="30m")
+
+
+def test_own_processes_reads_when_each_started_and_says_none_without_proc(tmp_path):
+    from arceus_runner.machine import own_processes
+    assert own_processes(tmp_path / "no-proc") is None
+    proc = tmp_path / "proc"
+    proc.mkdir()
+    (proc / "stat").write_text("cpu 1 2 3\nbtime 1700000000\n")
+    d = proc / "4242"
+    d.mkdir()
+    fields = ["S", "1"] + ["0"] * 17 + [str(os.sysconf("SC_CLK_TCK") * 60)]  # started a minute after boot
+    (d / "stat").write_text(f"4242 (chrome) {' '.join(fields)}\n")
+    (d / "cwd").symlink_to(tmp_path)
+    (d / "cmdline").write_bytes(b"chrome\0--user-data-dir=/tmp/x")
+    (proc / "self").mkdir()  # not a process
+    [r] = own_processes(proc)
+    assert (r.comm, r.cwd, r.cmd) == ("chrome", str(tmp_path), "chrome --user-data-dir=/tmp/x")
+    assert r.started == datetime.fromtimestamp(1700000060, UTC)

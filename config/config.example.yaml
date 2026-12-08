@@ -288,6 +288,7 @@ cleanup:
   unused_images_after: null            # e.g. 30d: also old tagged images without a task label
   keep_media: 14d
   keep_notes: 90d
+  tmp_after: 12h                       # agents' leftovers in /tmp (scratchpads, Chrome profiles); null: kept
   llm: off                             # advise: Claude comments on what nobody owns; never removes
   # llm_model: auto                    # with llm: advise, the model and how long it may take
   # llm_timeout: 3m

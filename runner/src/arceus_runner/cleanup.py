@@ -27,7 +27,9 @@ three. What each rule freed is Docker's own count (`freed_by_rule`). An anonymou
 volume left by a `docker rm` without `-v` carries nothing that says whose it is, and can still be mounted by its ID:
 it goes only when a task's labelled container was seen using it (`observe`, and every pass), by that task's rules,
 once no container has used it for `orphaned_volumes_after`. One nobody can be tied to is only counted, unless
-`prune_unowned_volumes` says to prune them host-wide. Uncommitted
+`prune_unowned_volumes` says to prune them host-wide. What agents' tools leave in the temporary folder (Claude
+Code's scratchpads, headless Chrome profiles) names no task: a folder of those kinds goes once unchanged for
+`tmp_after` and no process of its program still running started before its last change (`_plan_tmp`). Uncommitted
 files go to `git stash`, never away. A pass has `max_duration`: every docker and git command gets what is left of
 it. With `cleanup.llm: advise`, Claude (no tools) comments on what the rules could not place; the comment is for a
 person, and never removes anything.
@@ -56,6 +58,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import tempfile
 import time
@@ -71,7 +74,8 @@ from arceus_runner.dockerops import Docker, DockerError, read_size, size_bytes
 from arceus_runner.engine import Engine, EngineError
 from arceus_runner.events import EventLog
 from arceus_runner.gitops import Git, GitError
-from arceus_runner.machine import OUT_OF_TIME, Proc, inside, kill_process, remove_tree, scan_processes, tree_size
+from arceus_runner.machine import (OUT_OF_TIME, Proc, Running, TreeStats, inside, kill_process, own_processes,
+                                  remove_tree, scan_processes, tree_size, tree_stats)
 from arceus_runner.times import docker_time
 
 OBSERVABILITY = "arceus-observability"  # observability/compose.yaml
@@ -91,7 +95,14 @@ LIVE_ENGINE_STATES = ("queued", "running")
 ENGINE_BUSY_RECHECK = timedelta(minutes=10)
 OBSERVE_EVERY = timedelta(minutes=2)  # how often labelled containers' anonymous volumes are noted between passes
 HISTORY = timedelta(days=90)
-ORDER = ("process", "container", "network", "volume", "image", "repo", "branch", "folder")
+ORDER = ("process", "container", "network", "volume", "image", "repo", "branch", "folder", "tmp")
+# What agents' tools leave in the temporary folder, by shell pattern below it, and the program that makes it. A
+# folder is a finished process's once every process of that program still running started after its last change:
+# whatever made it started before it was made.
+TMP_KINDS = (("claude-{uid}/s/*", "claude"), ("claude-{uid}/*", "claude"),
+             ("puppeteer_dev_chrome_profile-*", "chrome"), ("playwright_chromiumdev_profile-*", "chrome"),
+             (".com.google.Chrome.*", "chrome"), ("com.google.Chrome.*", "chrome"))
+START_SLACK = 2.0  # seconds: /proc's start times come from a boot time in whole seconds
 UNKNOWN_SHOWN, PLANNED_SHOWN = 200, 100  # how many of each a pass's summary lists
 # The age rules: what each frees is measured on Docker's own count, the type of `docker system df` it shrinks.
 RULES = {"build_cache": "Build Cache", "dangling_images": "Images", "unused_images": "Images"}
@@ -238,7 +249,7 @@ class Owners:
 
 @dataclass
 class Item:
-    kind: str     # process | container | network | volume | image | repo | branch | folder
+    kind: str     # process | container | network | volume | image | repo | branch | folder | tmp
     ref: str      # what identifies it exactly: an id, a path, repo:branch, pid:ticks
     name: str     # what a person recognises
     action: str   # stop | remove | delete | stash | kill | prune | report
@@ -268,7 +279,8 @@ class Cleanup:
                  engine: Engine | None = None, advise: Advise | None = None,
                  now: Callable[[], datetime] = lambda: datetime.now(UTC), mono: Callable[[], float] = time.monotonic,
                  procs: Callable[[tuple[str, ...]], list[Proc]] = scan_processes,
-                 kill: Callable[[Proc], str] = kill_process):
+                 kill: Callable[[Proc], str] = kill_process, tmp_root: Path | None = None,
+                 running: Callable[[], list[Running] | None] | None = None):
         self.cfg = cfg
         self.c = cfg.cleanup
         self.store = store
@@ -281,6 +293,10 @@ class Cleanup:
         self.mono = mono
         self.procs = procs
         self.kill = kill
+        # The temporary folder agents' tools write to; None: not looked at (only the runner's own loop sets it).
+        self.tmp_root = Path(os.path.realpath(tmp_root)) if tmp_root else None
+        self.running = running or (lambda: own_processes(out_of_time=self._out_of_time))
+        self.seen_binds: list[str] | None = None  # the last plan's folders containers mount; None: not listed
         self.mode = "report" if cfg.mode == "observe" or self.c.mode == "report" else "act"
         ws = cfg.paths.workspace
         self.roots = tuple(dict.fromkeys(os.path.normpath(p) for p in (str(ws), os.path.realpath(ws))))
@@ -503,7 +519,8 @@ class Cleanup:
              deadline: float | None = None) -> tuple[list[Item], list[str]]:
         """Everything that would go (or that nobody owns) and why. Reads only."""
         owners = self._owners()
-        steps = [self._plan_docker, self._plan_folders]
+        steps = [self._plan_docker, self._plan_folders, self._plan_tmp]
+        self.seen_binds = None
         if scope == "full":
             steps += [self._plan_repos, self._plan_processes]
         items: list[Item] = []
@@ -533,6 +550,7 @@ class Cleanup:
         if not self.docker.available():
             return []
         containers = self.docker.containers()
+        self.seen_binds = _binds(containers)
         try:
             sizes = self.docker.usage()
         except (DockerError, ValueError):
@@ -915,6 +933,69 @@ class Cleanup:
 
     # -- the workspace ------------------------------------------------------------------------
 
+    def _plan_tmp(self, owners: Owners) -> list[Item]:
+        """The run user's folders that agents' tools leave in the temporary folder (TMP_KINDS). One goes once
+        nothing in it changed for `tmp_after`, no process of its program still running could have made it, no
+        process of this user works in it or names it, and no container mounts it. Folders a container made as
+        another user (root) inside it cannot be removed by the runner: such a folder is only reported."""
+        if self.tmp_root is None or self.c.tmp_after is None:
+            return []
+        if not self.docker.available():
+            self.seen_binds = []
+        running = self.running()
+        if running is None or self.seen_binds is None:
+            return []  # nobody can say what is unused
+        items = []
+        for path, program in self._tmp_candidates():
+            stats, why = self._tmp_check(path, program, running, self.seen_binds)
+            if stats is None or why:
+                continue
+            idle = _span(self.now() - datetime.fromtimestamp(stats.changed, UTC))
+            if stats.foreign:
+                items.append(Item("tmp", str(path), str(path), "report",
+                                  f"unchanged for {idle}, but {stats.foreign} folders in it belong to another user "
+                                  f"(a container ran as root): the runner cannot remove them",
+                                  detail={"bytes": stats.bytes}))
+            else:
+                items.append(Item("tmp", str(path), str(path), "delete",
+                                  f"unchanged for {idle}, and no {program} process that could have made it runs",
+                                  independent=True,
+                                  detail={"bytes": stats.bytes, "parent": str(path.parent), "program": program}))
+        return items
+
+    def _tmp_candidates(self) -> list[tuple[Path, str]]:
+        root, found, seen = self.tmp_root, [], set()
+        for pattern, program in TMP_KINDS:
+            for p in sorted(root.glob(pattern.format(uid=os.getuid()))):
+                if self._out_of_time():
+                    raise TimeoutError(f"{root}: {OUT_OF_TIME}")
+                if p in seen or p == root / f"claude-{os.getuid()}" / "s":
+                    continue
+                seen.add(p)
+                found.append((p, program))
+        return found
+
+    def _tmp_check(self, path: Path, program: str, running: list[Running],
+                   binds: list[str]) -> tuple[TreeStats | None, str | None]:
+        """Its size and last change, and why it stays (None: it may go)."""
+        try:
+            st = path.lstat()
+        except FileNotFoundError:
+            return None, "gone"
+        if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid():
+            return None, "not a plain folder of this user"
+        target = str(path)
+        if any(inside(r.cwd, (target,)) or target in r.cmd for r in running):
+            return None, "a process of this user works in it or names it"
+        if any(inside(b, (target,)) or inside(target, (b,)) for b in binds):
+            return None, "a container mounts it"
+        stats = tree_stats(path, self._out_of_time)
+        if self.now() - datetime.fromtimestamp(stats.changed, UTC) < self.c.tmp_after:
+            return stats, f"changed less than {self.c.tmp_after} ago"
+        if any(r.comm.startswith(program) and r.started.timestamp() <= stats.changed + START_SLACK for r in running):
+            return stats, f"a {program} process that started before its last change still runs"
+        return stats, None
+
     def _plan_folders(self, owners: Owners) -> list[Item]:
         items = self._workspace_extras()
         base = self.cfg.paths.workspace / ".arceus"
@@ -1163,7 +1244,7 @@ class Cleanup:
                 return self._kept(it, f"{it.task} has work again since the plan ({now.phase(it.task)})")
         do = {"container": self._do_container, "network": self._do_network, "volume": self._do_volume,
               "image": self._do_image, "repo": self._do_repo, "branch": self._do_branch, "folder": self._do_folder,
-              "process": self._do_process}.get(it.kind)
+              "process": self._do_process, "tmp": self._do_tmp}.get(it.kind)
         if do is None:
             raise ValueError(f"unknown kind {it.kind}")
         return do(run_id, it)
@@ -1311,6 +1392,25 @@ class Cleanup:
         kind = path.parent.name
         return remove_tree(path, Path(self.roots[-1]) / ".arceus" / kind, it, out_of_time=self._out_of_time)
 
+    def _do_tmp(self, run_id: str, it: Item) -> str:
+        """Asked again right before: its processes, Docker's mounts and its last change, as they are now."""
+        path = Path(it.ref)
+        running = self.running()
+        if running is None:
+            return self._kept(it, "this user's processes could not be read")
+        try:
+            binds = _binds(self.docker.containers()) if self.docker.available() else []
+        except DockerError as e:
+            return self._kept(it, f"Docker did not say what its containers mount ({e})")
+        stats, why = self._tmp_check(path, it.detail["program"], running, binds)
+        if why == "gone":
+            return "gone"
+        if why:
+            return self._kept(it, why)
+        if stats and stats.foreign:
+            return self._kept(it, "another user's folders appeared in it")
+        return remove_tree(path, Path(it.detail["parent"]), it, out_of_time=self._out_of_time)
+
     def _do_process(self, run_id: str, it: Item) -> str:
         p = Proc(int(it.ref.split(":")[0]), int(it.ref.split(":")[1]), _ts(it.detail["started"]) or self.now(),
                  it.detail["cwd"], it.detail["cmd"], False)
@@ -1438,6 +1538,11 @@ def release_note(store: TaskStore, task_id: str) -> str | None:
             "you use any of these, build, seed or start it again. If something cannot be made again (a download or "
             "a registry fails), do not skip the check that needs it: say what is missing and declare the outcome "
             "blocked.")
+
+
+def _binds(containers: list[dict]) -> list[str]:
+    """The host folders containers mount, stopped ones included: a folder one of them mounts is in use."""
+    return [m["Source"] for c in containers for m in c.get("Mounts") or [] if m.get("Type") == "bind" and m.get("Source")]
 
 
 def _disposable(c: dict) -> bool:
