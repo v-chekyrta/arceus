@@ -176,6 +176,38 @@ class Workspace:
         return next((t for t in self.store.tasks(*states) if (task is None or t.task_id != task.task_id)
                      and not (t.state == "claimed" and t.task_id in self.set_aside)), None)
 
+    def fixes_first(self, ticket: str | None = None) -> Task | None:
+        """The task whose fixes for its open MRs keep the free workspace: a `/continue`, a code review of another ticket
+        and a background run in the shared workspace wait for them, as new tickets do. Fixes keep it only while they
+        wait for time to pass: for the work that held the workspace to end (their last try found it taken), or for
+        `review_debounce`, so a code review that has just ended does not hand the workspace to the next one before its
+        own findings go. Fixes whose last try failed for another reason (the engine busy, the MR unreadable, uncommitted
+        changes in a repository) keep nothing: they are tried again on the next poll while other work goes. `ticket`:
+        a code review of that ticket asks, and its own fixes do not hold it up (a person asked for the commit as it
+        is). None when no fix keeps the workspace."""
+        now = self.now()
+        for task in self.store.fixes_waiting():
+            if task.task_id == ticket:
+                continue
+            last = self._waiting.get(task.task_id)
+            if last is not None and last[0] == "workspace_taken":
+                return task
+            if last is None or last[0] == "tried":
+                seen = [datetime.fromisoformat(s.seen_at) for s in self.store.signals(task.task_id, unbatched=True)]
+                if seen and now - max(seen) < self.cfg.schedule.review_debounce:
+                    return task
+        return None
+
+    def waited_for_workspace(self, task: Task) -> bool:
+        """Whether `task`'s follow-up last waited because another job held the workspace (and has not gone since)."""
+        last = self._waiting.get(task.task_id)
+        return last is not None and last[0] == "workspace_taken"
+
+    def tried(self, task: Task) -> None:
+        """`task`'s follow-up was tried with the workspace free and did not go (ReviewLoop.send_waiting): it no longer
+        waits for the workspace. Not an event: the poll that tries it next says why, as before."""
+        self._waiting[task.task_id] = ("tried",)
+
     def waits(self, task: Task) -> bool:
         """True (and noted once) while another task holds the workspace: `task`'s follow-up keeps for a later tick."""
         holder = self.taken(task)

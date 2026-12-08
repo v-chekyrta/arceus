@@ -229,6 +229,22 @@ class ReviewLoop:
         if only is None:
             self.watch_failed()
 
+    def send_waiting(self) -> None:
+        """Fixes whose last try found the workspace taken, tried again now: the work that held it may have ended in
+        this tick's reconcile, after the MR poll, and fixes go before a `/continue`, a code review of another ticket, a
+        background run and a new ticket (loop.Runner.tick). Their MRs are read again first, as on a poll, so a fix for
+        an MR closed meanwhile does not go. One that still does not go with the workspace free (the engine busy, an MR
+        unreadable, quiet not reached) stops keeping the workspace from other work: the next poll tries it as before."""
+        ids = {t.task_id for t in self.store.fixes_waiting() if self.d.workspace.waited_for_workspace(t)}
+        if not ids or self.d.workspace.taken() is not None:
+            return
+        self.poll(only=ids)
+        if self.d.workspace.taken() is not None:
+            return  # one went: the others wait for it, and say so on their next try
+        for task in self.store.fixes_waiting():
+            if task.task_id in ids and self.d.workspace.waited_for_workspace(task):
+                self.d.workspace.tried(task)
+
     def watch_failed(self) -> None:
         """A failed task whose MRs people merged anyway is done, as if they had been merged from Code Review: its
         branches, notes and containers are then over for cleanup at once, not kept for a `/continue` nobody needs.

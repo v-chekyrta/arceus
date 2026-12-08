@@ -318,6 +318,10 @@ class Questions:
                 continue
             if self.workspace.waits(task):
                 return  # the workspace is shared: wait until the running task is over
+            first = self.workspace.fixes_first()
+            if first is not None:
+                self.workspace.note_waiting(task, "fixes_first", holder=first.task_id)
+                return  # fixes for open MRs go first
             try:
                 self._send_continue(task, key, data)
             except (ServiceError, EngineError, GitError, OSError) as e:  # OSError: a full disk, a file it may not write

@@ -1220,6 +1220,17 @@ class ReviewStore(TaskStore):
             " UNION SELECT 1 FROM batches b JOIN tasks t ON t.task_id = b.task_id"
             " WHERE t.state = 'code_review' AND b.sent_at IS NULL LIMIT 1").fetchone() is not None
 
+    def fixes_waiting(self) -> list[Task]:
+        """The agent's tasks in code review with fixes that have not reached the agent yet (signals not in a batch, a
+        batch not sent), in the order the MR poll sends them (oldest task first). People's merge requests the runner
+        only reviews (kind `review`) have no author to send fixes to and are not in it."""
+        ids = {r[0] for r in self.conn.execute(
+            "SELECT s.task_id FROM signals s JOIN tasks t ON t.task_id = s.task_id"
+            " WHERE t.state = 'code_review' AND t.kind != 'review' AND s.batch_id IS NULL"
+            " UNION SELECT b.task_id FROM batches b JOIN tasks t ON t.task_id = b.task_id"
+            " WHERE t.state = 'code_review' AND t.kind != 'review' AND b.sent_at IS NULL").fetchall()}
+        return [t for t in self.tasks("code_review") if t.task_id in ids]
+
 
 def _split(script: str) -> list[str]:
     return [s.strip() for s in script.split(";") if s.strip()]

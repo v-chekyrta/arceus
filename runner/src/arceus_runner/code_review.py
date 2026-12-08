@@ -526,6 +526,10 @@ class ReviewAgent(ReviewTexts, MergeWatch):
             if holder is not None:
                 self._note_waiting(row, "workspace_taken", holder=holder.task_id)
                 return
+            first = self.d.workspace.fixes_first(row.task_id)
+            if first is not None:
+                self._note_waiting(row, "fixes_first", holder=first.task_id)
+                continue  # another ticket's fixes go first; a review of their own ticket after this one may go
             try:
                 self._prepare(row, task)
             except STEP_ERRORS as e:

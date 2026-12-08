@@ -382,6 +382,9 @@ class Runner:
             can_take = self.can_take()
             self.clean_up(can_take, started)  # before new work: an overdue pass goes ahead of the next ticket
             if can_take:
+                # Fixes for open MRs first: the work that held the workspace may have ended in the reconcile above,
+                # after this tick's MR poll found the workspace taken.
+                self.review.send_waiting()
                 self.delivery.send_continue()  # a resumed task is new work for the workspace
             self.reviewer.start(can_take)  # a requested code review, before a new ticket
             for agent in self.background:

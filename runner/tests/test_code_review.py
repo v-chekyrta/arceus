@@ -523,6 +523,27 @@ def test_a_persons_review_request_after_the_fixes_is_used_instead_of_a_second_on
         == [False, False]
 
 
+def test_another_tickets_review_waits_for_fixes_to_an_open_mr_and_goes_after_them(w):
+    publish(w)
+    other = w.yt.add_issue(2, ("b1", "j.doe", "+agent"))
+    w.store.create_task(task_id="ACME-2", issue_db_id=other, state="code_review", summary="other", tag_author="j.doe",
+                        repo="acme-platform", repo_path=str(w.repo), branch="agent/ACME-2-other", base_branch="main",
+                        question_id=None, question_at_ms=None, reason=None, mr_urls="[]", attempt_started=None,
+                        extra_repos="[]")
+    w.gl.note(1, "reviewer", "@acme-agent-bot Please rename this function")
+    w.tick()                                                 # ACME-1's fixes: read, inside review_debounce
+    w.store.add_review("ACME-2", "9-1", "ihor", 0, "")       # a person asks for a review of another ticket
+    w.tick()
+    assert reviews(w) == [] and sends(w) == []               # the free workspace is kept for the fixes
+    assert w.store.review("ACME-2.review-1").state == "pending"
+    [wait] = [e for e in w.events_named("review_waits") if e["review"] == "ACME-2.review-1"]
+    assert (wait["reason"], wait["holder"]) == ("fixes_first", "ACME-1")
+    later(w)
+    [send] = sends(w)                                        # the fixes went first
+    assert "Please rename this function" in send["argv"][-1] and reviews(w) == []
+    assert w.events_named("review_waits")[-1]["reason"] == "workspace_taken"
+
+
 def test_a_continue_after_a_failure_drops_findings_that_never_reached_the_agent(w):
     publish(w)
     ask(w)

@@ -22,6 +22,7 @@ from arceus_runner.metrics import Metrics
 
 from .conftest import GL_TOKEN, YT_TOKEN, org_words
 from .harness import agent_folder, brief_of, ended, git, run_result, take, World
+from .test_review import close, later, published, sends
 
 RID = "arch-1"
 CODE = "def charge(order):\n    for attempt in range(3):\n        send(order)\n" + "# filler\n" * 30
@@ -151,6 +152,76 @@ def test_nothing_changed_is_a_report_of_its_own_and_never_reaches_the_engine(w):
     page = (w.cfg.architect.reports / "1" / "report.html").read_text()
     assert "Nothing changed" in page and "Did not finish" not in page
     assert w.runner.delivery.workspace.taken() is None
+
+
+def arch_dispatched(w: World) -> list[str]:
+    return [c["argv"][c["argv"].index("--task-id") + 1] for c in w.calls("dispatch")
+            if c["argv"][c["argv"].index("--task-id") + 1].startswith("arch-")]
+
+
+def test_fixes_for_an_open_mr_go_before_a_queued_review_even_while_they_wait_for_quiet(w, codex):
+    published(w)
+    push(w, "acme-platform", {"billing/pay.py": CODE})
+    w.gl.note(1, "reviewer", "@acme-agent-bot Please rename this function")
+    w.tick()                                                  # read, inside review_debounce
+    queue(w)
+    assert arch_dispatched(w) == [] and sends(w) == []        # the free workspace is kept for the fixes
+    [wait] = w.events_named("arch_waits")
+    assert (wait["reason"], wait["holder"]) == ("fixes_first", "ACME-1")
+    later(w)
+    [send] = sends(w)
+    assert "Please rename this function" in send["argv"][-1] and arch_dispatched(w) == []
+    assert w.events_named("arch_waits")[-1]["reason"] == "workspace_taken"
+
+
+def test_fixes_waiting_for_a_run_go_in_the_tick_it_ends_before_the_next_queued_run(w, codex):
+    published(w)
+    push(w, "acme-platform", {"billing/pay.py": CODE})
+    queue(w)
+    assert arch_dispatched(w) == [RID]                        # the run holds the workspace
+    w.gl.note(1, "reviewer", "@acme-agent-bot Please rename this function")
+    w.tick()
+    later(w)
+    assert sends(w) == []                                     # past review_debounce, waiting for the run
+    w.store.add_run("arch", "command", "ops")                 # the next run, queued behind it
+    report(w)
+    finish(w)
+    while w.store.run(RID).state != "done":
+        w.tick()
+    [send] = sends(w)                                         # the fixes took the workspace, not arch-2
+    assert "Please rename this function" in send["argv"][-1] and arch_dispatched(w) == [RID]
+
+
+def test_fixes_the_engine_keeps_refusing_do_not_keep_a_queued_run_waiting(w, codex):
+    published(w)
+    push(w, "acme-platform", {"billing/pay.py": CODE})
+    w.gl.note(1, "reviewer", "@acme-agent-bot Please rename this function")
+    w.tick()
+
+    def busy(s):
+        s["next_rc"]["worker-send"] = 6                       # Bulava says busy on every try
+    w.set_engine(busy)
+    later(w)
+    assert w.store.open_batch("ACME-1") is not None           # the fixes wait in their batch
+    w.set_engine(busy)
+    queue(w)
+    assert arch_dispatched(w) == [RID]                        # and do not keep the run out meanwhile
+    assert w.store.open_batch("ACME-1") is not None
+
+
+def test_fixes_for_an_mr_closed_while_they_waited_are_not_sent_when_the_workspace_frees(w, codex):
+    published(w)
+    push(w, "acme-platform", {"billing/pay.py": CODE})
+    queue(w)
+    w.gl.note(1, "reviewer", "@acme-agent-bot Please rename this function")
+    w.tick()
+    later(w)                                                  # past review_debounce, waiting for the run
+    close(w, 0)                                               # people close the only MR meanwhile
+    report(w)
+    finish(w)
+    while w.store.run(RID).state != "done":
+        w.tick()
+    assert sends(w) == [] and w.store.task("ACME-1").state == "stopped"
 
 
 def test_a_review_reads_what_changed_with_the_runners_criteria_and_holds_the_workspace(tmp_path, codex):

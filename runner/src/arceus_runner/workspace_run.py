@@ -453,6 +453,10 @@ class WorkspaceRun:
                 self._note_waiting(run, "workspace_taken" if held is not None else "run_under_way",
                                    holder=(held or mine).task_id)
                 return
+            first = None if self._folder() is not None else self.d.workspace.fixes_first()
+            if first is not None:
+                self._note_waiting(run, "fixes_first", holder=first.task_id)
+                return  # fixes for open MRs go first
             try:
                 self._prepare(run)
             except STEP_ERRORS as e:
