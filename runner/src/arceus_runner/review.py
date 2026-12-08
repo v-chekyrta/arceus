@@ -55,7 +55,7 @@ from arceus_runner.integrations import CodeHost, Comment, MRStatus, Note, key_pa
 from arceus_runner.relevance import FOR, NOT, UNADDRESSED, Item, Message, ticket_item
 from arceus_runner.screening import is_decision
 from arceus_runner.texts import is_stop
-from arceus_runner.times import parse_time
+from arceus_runner.times import parse_time, utc_text
 
 KIND_TITLES = {
     "code_review": "What the code review found that has to change",
@@ -595,6 +595,10 @@ class ReviewLoop:
 
     def _finished(self, task: Task, mrs, closed=()) -> None:
         c = self.cfg.tracker
+        # What the merge leaves open is read before anything is written: a code host or tracker that does not answer
+        # raises, and the ticket stays as it is until a later poll, which finds the MRs merged in the store and
+        # comes back here.
+        left = self._still_open(task, mrs)
         # Only from where the runner put it: a ticket a person already moved on (even between two polls, together
         # with the merge) stays where they put it, untagged.
         ours = self.d.tracker.issue(task.task_id).state in (c.states.code_review, c.states.in_progress)
@@ -620,9 +624,75 @@ class ReviewLoop:
                     f"\n\nMerged:\n{links}\n\nClosed without merge:\n" + "\n".join(f"- {m.url}" for m in closed))
         else:
             text = f"All merge requests of this task are merged; the runner has stopped following it:\n{links}"
+        if left:
+            text += f"\n\n{left}"
         self.d.comment_once(task, "merged", text)
         self.store.update_task(task.task_id, state="done", reason="merge requests merged")
         self.events.emit("task_merged", task_id=task.task_id, mrs=[m.url for m in mrs])
+
+    def _still_open(self, task: Task, mrs) -> str:
+        """What the merge of `mrs` leaves for people to take up, as a section of the ticket's `merged` comment, or ""
+        when nothing is left: the requests people made that the agent never got (_never_got), the threads people left
+        unresolved on those merge requests (left_open; one the agent already answered too, as the code host shows it
+        unresolved), less those a request already names, and the suggestions the last code review of each left in its
+        note (ReviewAgent.suggestions_left). Each by where it is and who wrote it, never by what it says: a link to
+        the note or the thread, a ticket comment by its author and time, a count. The words stay where people wrote
+        them. A request on a merge request closed without merge is left out, as its threads are: what it asks about
+        was not merged; so is one whose note or comment people deleted.
+
+        Each merge request's notes are read once, for all three. A code host or tracker that does not answer raises
+        ServiceError (_finished then writes nothing).
+        """
+        notes = self._notes_by_repo(mrs)
+        by_repo = {m.repo: m for m in mrs}
+        asked: list[str] = []
+        named: set[tuple[str | None, str | None]] = set()
+        comments: dict[str, Comment] | None = None
+        for s in self._never_got(task):
+            if s.kind == "ticket":
+                if comments is None:  # read only for a comment to name: the ticket shows when it was written
+                    comments = {ticket_signal(x.id): x for x in self.d.tracker.comments(task.issue_db_id)}
+                x = comments.get(s.id)
+                if x:
+                    asked.append(f"- a comment by {x.author} on this ticket"
+                                 + (f", {utc_text(x.created)}" if x.created else ""))
+                continue
+            mr = by_repo.get(s.repo or "")
+            n = next((n for n in notes.get(mr.repo, []) if _note_signal(mr, n.id) == s.id), None) if mr else None
+            if n:
+                asked.append(f"- {n.url} ({n.author})")
+                named.add((s.repo, s.discussion_id))
+        threads = []
+        for t in self.left_open(mrs, notes):
+            if (t.repo, t.discussion_id) not in named:
+                where = f" ({t.path}:{t.line})" if t.path and t.line else f" ({t.path})" if t.path else ""
+                threads.append(f"- {t.url}{where}")
+        suggested = []
+        reviewer = self.d.reviewer
+        for mr in mrs if reviewer else ():
+            found = reviewer.suggestions_left(task, mr.project_id, mr.iid, notes.get(mr.repo, []))
+            if found:
+                suggested.append(f"- {mr.repo}: {found[1]} in the review's note {found[0]}")
+        sections = [title + "\n" + "\n".join(lines) for title, lines in (
+            ("Requests the agent never got:", asked),
+            ("Threads people left unresolved:", threads),
+            ("Suggestions of the last code review, not blocking:", suggested)) if lines]
+        return "\n\n".join(["Still open, for people to take up.", *sections]) if sections else ""
+
+    def _never_got(self, task: Task) -> list[Signal]:
+        """The requests people made on the merge requests and the ticket that the runner took and the agent never got,
+        oldest first: still waiting for their round (review_debounce, a review budget used up) or in a round the
+        engine has not accepted (open_batch). Not the runner's own signals (CI, a conflict, a closed or moved MR, the
+        code review's findings), and not a comment the relevance classifier was sure is not for the agent
+        (UNADDRESSED), one used as the answer to its question or put behind a `/continue`, nor one in a round a
+        person called off with `/stop` or a security reviewer rejected: people decided on those. A round dropped as
+        stale (_stale) holds only CI runs and conflicts; one dropped because a merge request closed without merge
+        was reopened leaves its requests waiting for the next round (withdraw_signal), so they are here."""
+        waiting = self.store.signals(task.task_id, unbatched=True)
+        batch = self.store.open_batch(task.task_id)
+        if batch is not None:
+            waiting += self.store.signals(task.task_id, batch.id)
+        return sorted((s for s in waiting if s.kind in ("review", "ticket")), key=lambda s: (s.seen_at, s.id))
 
     # -- sending back ---------------------------------------------------------------------------
 
@@ -892,30 +962,38 @@ class ReviewLoop:
             writers += [n.author for n in thread if n.author != bot]
         return "\n".join(lines).rstrip() + "\n", list(dict.fromkeys(writers))
 
-    def left_open(self, mrs) -> list[OpenThread]:
+    def left_open(self, mrs, notes: dict[str, list[Note]] | None = None) -> list[OpenThread]:
         """The threads people left open on these merge requests, merged ones too, in the order the code host lists
         them: each one that can be resolved and is not, with a note by a person in it (_by_people, as in
         open_threads: an ignored account's finding counts once a person replied in its thread). A plain comment
         cannot be resolved (Note.resolvable), so a "LGTM" is never open, nor is anything on a host that cannot say.
 
-        `mrs`: the task's merge requests as the store has them; their state is not read again. A code host that does
+        `mrs`: the task's merge requests as the store has them; their state is not read again. `notes`: their notes
+        by repository, when the caller read them already (_notes_by_repo); read here otherwise. A code host that does
         not answer raises ServiceError, so what is built from them waits for a later poll rather than going without
         them; a merge request the host no longer has is left out.
         """
+        notes = self._notes_by_repo(mrs) if notes is None else notes
         out = []
         for mr in mrs:
-            try:
-                notes = self.host.notes(mr.project_id, mr.iid, mr.url)
-            except NotFound:
-                continue
             threads: dict[str, list[Note]] = {}
-            for n in notes:
-                if not n.system:
-                    threads.setdefault(n.discussion_id, []).append(n)
+            for n in notes.get(mr.repo, []):
+                threads.setdefault(n.discussion_id, []).append(n)
             for did, thread in threads.items():
                 if any(n.resolvable and not n.resolved for n in thread) and any(map(self._by_people, thread)):
                     first = thread[0]
                     out.append(OpenThread(mr.repo, mr.url, did, first.url, first.path, first.line))
+        return out
+
+    def _notes_by_repo(self, mrs) -> dict[str, list[Note]]:
+        """The notes of each of these merge requests by its repository, without the host's own. A merge request the
+        host no longer has is left out; a code host that does not answer raises ServiceError."""
+        out = {}
+        for mr in mrs:
+            try:
+                out[mr.repo] = [n for n in self.host.notes(mr.project_id, mr.iid, mr.url) if not n.system]
+            except NotFound:
+                continue
         return out
 
     def _compose(self, task: Task, signals: list[Signal], batch_id: str | None = None,
