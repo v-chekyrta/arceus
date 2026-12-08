@@ -14,6 +14,7 @@ import stat
 import sys
 import time
 from collections.abc import Callable
+import dataclasses
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -163,20 +164,23 @@ class Running:
     cwd: str
     cmd: str
     files: tuple[str, ...] = ()  # what its open descriptors point to
-    readable: bool = True  # False: alive, but its folder, command line or descriptors are hidden (cwd, cmd, files empty)
+    readable: bool = True  # False: alive, but some of its folder, command line or descriptors could not be read
+    # Hidden because it changed to this user from root, as the user's systemd manager or an sshd session does: its
+    # parent is another user's, or such a process itself. What an agent starts is not.
+    from_root: bool = False
 
 
 def own_processes(proc: Path = Path("/proc"), out_of_time: Callable[[], bool] = lambda: False) -> list[Running] | None:
-    """Every process of this user, with when it started, where it works, its command line and open files. None
-    without /proc (not Linux). A live process whose folder, command line or descriptors cannot be read (one that
-    changed to this user from root, like the user's systemd manager or an sshd session) is there with
-    `readable=False`; one that ended meanwhile is left out."""
+    """Every process of this user, with when it started, where it works, its command line and open files, each
+    read on its own: what could be read is kept, and a process missing any of it is `readable=False`. None without
+    /proc (not Linux). A process that ended meanwhile is left out."""
     try:
         btime = int(next(line.split()[1] for line in (proc / "stat").read_text().splitlines()
                          if line.startswith("btime")))
     except (OSError, StopIteration, ValueError):
         return None
-    hz, me, out = os.sysconf("SC_CLK_TCK"), os.getuid(), []
+    hz, me = os.sysconf("SC_CLK_TCK"), os.getuid()
+    found: dict[int, tuple[int, Running]] = {}
     for n, d in enumerate(proc.iterdir(), 1):
         if n % 128 == 0 and out_of_time():
             raise TimeoutError(f"processes: {OUT_OF_TIME}")
@@ -185,26 +189,57 @@ def own_processes(proc: Path = Path("/proc"), out_of_time: Callable[[], bool] = 
         try:
             if d.stat().st_uid != me:
                 continue
-            s = _stat(int(d.name), proc)
-            if s is None:
-                continue  # it ended
-            started = datetime.fromtimestamp(btime + s[2] / hz, UTC)
+        except OSError:
+            continue
+        s = _stat(int(d.name), proc)
+        if s is None:
+            continue  # it ended
+        gone, hidden, cwd, cmd, files = False, False, "", "", []
+        try:
             cwd = os.readlink(d / "cwd")
+        except FileNotFoundError:
+            gone = True
+        except OSError:
+            hidden = True
+        try:
             cmd = (d / "cmdline").read_bytes().replace(b"\0", b" ").decode(errors="replace").strip()
-            files = []
+        except FileNotFoundError:
+            gone = True
+        except OSError:
+            hidden = True
+        try:
             for f in os.scandir(d / "fd"):
                 try:
                     files.append(os.readlink(f.path))
                 except FileNotFoundError:
                     continue  # closed meanwhile
-        except (FileNotFoundError, ProcessLookupError):
-            continue  # it ended while it was read
+                except OSError:
+                    hidden = True
+        except FileNotFoundError:
+            gone = True
         except OSError:
-            if s is not None:
-                out.append(Running(s[1], started, "", "", (), readable=False))
-            continue
-        out.append(Running(s[1], started, cwd, cmd, tuple(files)))
-    return out
+            hidden = True
+        if gone and _stat(int(d.name), proc) is None:
+            continue  # it ended while it was read
+        hidden = hidden or gone
+        found[int(d.name)] = (s[0], Running(s[1], datetime.fromtimestamp(btime + s[2] / hz, UTC), cwd, cmd,
+                                            tuple(files), readable=not hidden))
+
+    def from_root(pid: int, seen: frozenset = frozenset()) -> bool:
+        ppid, r = found[pid]
+        if r.readable or pid in seen:
+            return False
+        if ppid not in found:
+            return ppid > 0 and _owner(proc / str(ppid)) not in (None, me)
+        return from_root(ppid, seen | {pid})
+    return [dataclasses.replace(r, from_root=from_root(pid)) if not r.readable else r for pid, (_, r) in found.items()]
+
+
+def _owner(path: Path) -> int | None:
+    try:
+        return path.stat().st_uid
+    except OSError:
+        return None
 
 
 def kill_process(p: Proc, wait: float = 10, proc: Path = Path("/proc")) -> str:

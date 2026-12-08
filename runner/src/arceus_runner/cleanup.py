@@ -103,7 +103,6 @@ ORDER = ("process", "container", "network", "volume", "image", "repo", "branch",
 TMP_KINDS = (("claude-{uid}/s/*", "claude", False), ("claude-{uid}/*", "claude", True),
              ("puppeteer_dev_chrome_profile-*", "chrome", False), ("playwright_chromiumdev_profile-*", "chrome", False),
              (".com.google.Chrome.*", "chrome", False), ("com.google.Chrome.*", "chrome", False))
-TMP_PROGRAMS = tuple(dict.fromkeys(program for _, program, _ in TMP_KINDS))
 START_SLACK = 2.0  # seconds: /proc's start times come from a boot time in whole seconds
 UNKNOWN_SHOWN, PLANNED_SHOWN = 200, 100  # how many of each a pass's summary lists
 # The age rules: what each frees is measured on Docker's own count, the type of `docker system df` it shrinks.
@@ -986,10 +985,10 @@ class Cleanup:
         if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid():
             return None, "not a plain folder of this user"
         target = str(path)
-        # What makes these folders hides nothing from its own user; a hidden process of another program (the user's
-        # systemd manager, an sshd session) makes none of them.
-        if any(not r.readable and r.comm.startswith(TMP_PROGRAMS) for r in running):
-            return None, "a claude or chrome process of this user cannot be read"
+        # A process that changed to this user from root (its systemd manager, an sshd session) hides its folder and
+        # files from it, and starts no agent's tools; any other one that cannot be read may be using it.
+        if any(not r.readable and not r.from_root for r in running):
+            return None, "a process of this user could not be read"
         if any(inside(r.cwd, (target,)) or target in r.cmd or any(inside(f, (target,)) for f in r.files)
                for r in running):
             return None, "a process of this user works in it, names it or has a file in it open"

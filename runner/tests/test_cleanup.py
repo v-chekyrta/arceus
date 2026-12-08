@@ -2617,15 +2617,42 @@ def test_temporary_folders_are_kept_when_processes_or_containers_cannot_be_read(
     assert pad.exists()
 
 
-def test_a_hidden_claude_or_chrome_keeps_the_temporary_folder_and_a_hidden_systemd_does_not(world):
+def test_a_process_that_cannot_be_read_keeps_the_temporary_folder_unless_it_came_from_root(world):
     pad = leftover(world, claude_dir(world, "s/1"), world.now - timedelta(hours=13))
-    hidden = lambda comm: Running(comm, world.now, "", "", (), readable=False)  # noqa: E731
-    world.running = [hidden("systemd"), hidden("sshd-session"), hidden("claude")]
+    root = lambda comm: Running(comm, world.now, "", "", (), readable=False, from_root=True)  # noqa: E731
+    # a session's child whose descriptors cannot be read: it may hold a file in the scratchpad open
+    world.running = [root("systemd"), Running("bash", world.now, "/", "bash -c make", (), readable=False)]
     result = world.cleanup.run("full", "test")
     assert str(pad.resolve()) not in world.items(result) and pad.exists()
-    world.running = [hidden("systemd"), hidden("(sd-pam)"), hidden("sshd-session")]
+    # one whose descriptors failed after its folder was read still counts by that folder
+    world.running = [root("systemd"), Running("bash", world.now, str(pad.resolve()), "bash", (), readable=False,
+                                              from_root=True)]
+    assert str(pad.resolve()) not in world.items(world.cleanup.run("full", "test"))
+    world.running = [root("systemd"), root("(sd-pam)"), root("sshd-session")]
     result = world.cleanup.run("full", "test")
     assert world.items(result)[str(pad.resolve())] == ("delete", "done")
+
+
+def test_own_processes_tells_processes_that_came_from_root(tmp_path, monkeypatch):
+    from arceus_runner import machine
+    proc = tmp_path / "proc"
+    proc.mkdir()
+    (proc / "stat").write_text("cpu 1 2 3\nbtime 1700000000\n")
+    for pid, ppid, comm in ((50, 1, "systemd"), (51, 50, "(sd-pam)"), (60, 50, "bash"), (70, 60, "python")):
+        d = proc / str(pid)
+        d.mkdir()
+        (d / "stat").write_text(f"{pid} ({comm}) S {ppid} " + " ".join(["0"] * 17) + " 100\n")
+        (d / "cwd").symlink_to(tmp_path)
+        (d / "cmdline").write_bytes(comm.encode())
+        (d / "fd").mkdir()
+    real = os.readlink
+    # systemd and sd-pam changed to this user from root (pid 1 is root's); python hides its descriptors itself
+    monkeypatch.setattr(machine.os, "readlink", lambda path, *a, **kw: (_ for _ in ()).throw(PermissionError(13, "x"))
+                        if str(path).split("/")[-2] in ("50", "51", "70") else real(path, *a, **kw))
+    monkeypatch.setattr(machine, "_owner", lambda path: 0 if path.name == "1" else os.getuid())
+    got = {r.comm: (r.readable, r.from_root) for r in machine.own_processes(proc)}
+    assert got == {"systemd": (False, True), "(sd-pam)": (False, True), "bash": (True, False),
+                   "python": (False, False)}
 
 
 def test_a_temporary_folder_stays_while_docker_cannot_say_what_it_mounts(world):
@@ -2765,8 +2792,29 @@ def test_own_processes_marks_a_live_process_it_cannot_read(tmp_path, monkeypatch
         return real(path, *a, **kw)
     monkeypatch.setattr("arceus_runner.machine.os.readlink", readlink)
     hidden = [r for r in own_processes(proc) if not r.readable]
-    assert [(r.comm, r.cwd, r.files) for r in hidden] == [("claude", "", ())]
-    # one that ended while it was read is simply not there
+    assert [(r.comm, r.cwd, r.files, r.from_root) for r in hidden] == [("claude", "", (), False)]
+    # descriptors that cannot be read keep what was read before them
+    monkeypatch.setattr("arceus_runner.machine.os.readlink", real)
+    real_scandir = os.scandir
+    monkeypatch.setattr("arceus_runner.machine.os.scandir", lambda path: (_ for _ in ()).throw(
+        PermissionError(13, "denied")) if str(path).endswith("/11/fd") else real_scandir(path))
+    [r] = [r for r in own_processes(proc) if not r.readable]
+    assert (r.cwd, r.cmd, r.readable) == (str(tmp_path), "claude", False)
+    monkeypatch.setattr("arceus_runner.machine.os.scandir", real_scandir)
+    # and so does a single descriptor that cannot be read
+    (proc / "11" / "fd" / "3").symlink_to(tmp_path / "held.log")
     monkeypatch.setattr("arceus_runner.machine.os.readlink", lambda path, *a, **kw: (_ for _ in ()).throw(
-        FileNotFoundError(2, "gone")) if str(path).endswith("/11/cwd") else real(path, *a, **kw))
+        PermissionError(13, "denied")) if str(path).endswith("/11/fd/3") else real(path, *a, **kw))
+    [r] = [r for r in own_processes(proc) if not r.readable]
+    assert (r.comm, r.cwd) == ("claude", str(tmp_path))
+    # one that ended while it was read is simply not there; one whose entry vanished but still runs is hidden
+    def vanish(path, *a, **kw):
+        if str(path).endswith("/11/cwd"):
+            (proc / "11" / "stat").unlink(missing_ok=True) if ended else None
+            raise FileNotFoundError(2, "gone")
+        return real(path, *a, **kw)
+    monkeypatch.setattr("arceus_runner.machine.os.readlink", vanish)
+    ended = False
+    assert sorted((r.comm, r.readable) for r in own_processes(proc)) == [("claude", False), ("claude", True)]
+    ended = True
     assert [r.comm for r in own_processes(proc)] == ["claude"]
