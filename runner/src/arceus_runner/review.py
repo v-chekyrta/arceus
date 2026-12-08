@@ -205,7 +205,6 @@ def _with_section(text: str, section: str) -> str:
 class OpenThread:
     """A thread people left open on a merge request (ReviewLoop.left_open): where it is, never what it says."""
     repo: str
-    mr_url: str
     discussion_id: str
     url: str               # its first note, the link to the thread
     path: str | None       # the file and line of a thread on the diff
@@ -595,13 +594,13 @@ class ReviewLoop:
 
     def _finished(self, task: Task, mrs, closed=()) -> None:
         c = self.cfg.tracker
-        # What the merge leaves open is read before anything is written: a code host or tracker that does not answer
-        # raises, and the ticket stays as it is until a later poll, which finds the MRs merged in the store and
-        # comes back here.
-        left = self._still_open(task, mrs)
         # Only from where the runner put it: a ticket a person already moved on (even between two polls, together
         # with the merge) stays where they put it, untagged.
         ours = self.d.tracker.issue(task.task_id).state in (c.states.code_review, c.states.in_progress)
+        # What the merge leaves open is read before anything is written, as the ticket's state is: a tracker or code
+        # host that does not answer raises, and the ticket stays as it is until a later poll, which finds the MRs
+        # merged in the store and comes back here.
+        left = self._still_open(task, mrs)
         # tracker.tags_on.merged, with or without a move: a board that keeps merged tickets in Code Review marks
         # them by a tag. Journaled before the move, so a later poll finds them after the runner's own move too
         # (the ticket is in states.merged then) and finishes them, as retry_pending() does.
@@ -644,7 +643,7 @@ class ReviewLoop:
         ServiceError (_finished then writes nothing).
         """
         notes = self._notes_by_repo(mrs)
-        by_repo = {m.repo: m for m in mrs}
+        noted = {_note_signal(mr, n.id): n for mr in mrs for n in notes.get(mr.repo, [])}
         asked: list[str] = []
         named: set[tuple[str | None, str | None]] = set()
         comments: dict[str, Comment] | None = None
@@ -657,8 +656,7 @@ class ReviewLoop:
                     asked.append(f"- a comment by {x.author} on this ticket"
                                  + (f", {utc_text(x.created)}" if x.created else ""))
                 continue
-            mr = by_repo.get(s.repo or "")
-            n = next((n for n in notes.get(mr.repo, []) if _note_signal(mr, n.id) == s.id), None) if mr else None
+            n = noted.get(s.id)
             if n:
                 asked.append(f"- {n.url} ({n.author})")
                 named.add((s.repo, s.discussion_id))
@@ -962,18 +960,15 @@ class ReviewLoop:
             writers += [n.author for n in thread if n.author != bot]
         return "\n".join(lines).rstrip() + "\n", list(dict.fromkeys(writers))
 
-    def left_open(self, mrs, notes: dict[str, list[Note]] | None = None) -> list[OpenThread]:
+    def left_open(self, mrs, notes: dict[str, list[Note]]) -> list[OpenThread]:
         """The threads people left open on these merge requests, merged ones too, in the order the code host lists
         them: each one that can be resolved and is not, with a note by a person in it (_by_people, as in
         open_threads: an ignored account's finding counts once a person replied in its thread). A plain comment
         cannot be resolved (Note.resolvable), so a "LGTM" is never open, nor is anything on a host that cannot say.
 
         `mrs`: the task's merge requests as the store has them; their state is not read again. `notes`: their notes
-        by repository, when the caller read them already (_notes_by_repo); read here otherwise. A code host that does
-        not answer raises ServiceError, so what is built from them waits for a later poll rather than going without
-        them; a merge request the host no longer has is left out.
+        by repository, as _notes_by_repo reads them.
         """
-        notes = self._notes_by_repo(mrs) if notes is None else notes
         out = []
         for mr in mrs:
             threads: dict[str, list[Note]] = {}
@@ -982,7 +977,7 @@ class ReviewLoop:
             for did, thread in threads.items():
                 if any(n.resolvable and not n.resolved for n in thread) and any(map(self._by_people, thread)):
                     first = thread[0]
-                    out.append(OpenThread(mr.repo, mr.url, did, first.url, first.path, first.line))
+                    out.append(OpenThread(mr.repo, did, first.url, first.path, first.line))
         return out
 
     def _notes_by_repo(self, mrs) -> dict[str, list[Note]]:

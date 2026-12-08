@@ -1342,8 +1342,8 @@ class ReviewAgent(ReviewTexts, MergeWatch):
     def _note_of(self, row: ReviewRequest, mr: dict, notes: list[Note]) -> Note | None:
         """The review's note on this merge request among its `notes`: by its marker, signed by the approver or by the
         bot, which posts it when the approver cannot."""
-        signer = {self.host.reviewer, self.cfg.code_host.bot_user}
-        return next((n for n in notes if self._note_marker(row, mr) in n.body and n.author in signer), None)
+        signer, marker = {self.host.reviewer, self.cfg.code_host.bot_user}, self._note_marker(row, mr)
+        return next((n for n in notes if n.author in signer and marker in n.body), None)
 
     def suggestions_left(self, task: Task, project_id, iid, notes: list[Note]) -> tuple[str, int] | None:
         """The suggestions (not blocking) the newest finished review of this merge request left in its note there:
@@ -1353,10 +1353,12 @@ class ReviewAgent(ReviewTexts, MergeWatch):
         suggestion or showed none (people changed what they asked for while it ran), or when its note is not there
         (the review was switched off before it posted, or someone deleted the note)."""
         row, mr = self._last_judged(task, project_id, iid)
-        if row is None or mr.get("stale"):
+        if row is None:
             return None
-        count = sum(f.get("severity") == "suggestion" for f in (mr.get("verdict") or {}).get("findings", []))
-        note = self._note_of(row, mr, notes) if count else None
+        count = len(self._suggestions(mr))
+        if not count:
+            return None
+        note = self._note_of(row, mr, notes)
         return (note.url, count) if note else None
 
     def _approval_blocked(self, row: ReviewRequest, task: Task, mr: dict) -> str:

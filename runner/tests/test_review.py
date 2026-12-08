@@ -12,7 +12,6 @@ import pytest
 
 from arceus_runner.config import Secrets
 from arceus_runner.http import ServiceError
-from arceus_runner.review import OpenThread
 from arceus_runner.times import utc_text
 
 from .conftest import GL_TOKEN, YT_TOKEN
@@ -2615,15 +2614,6 @@ def all_merged(w: World) -> list:
     return w.store.task_mrs("ACME-1")
 
 
-def test_a_thread_a_person_left_open_on_the_diff_is_read_on_the_merged_mr(w):
-    published(w)
-    d = w.gl.note(1, "reviewer", "`user` should be typed `User`, not `User_`", path="app/login.py", line=12)
-    note = w.gl._note
-    [mr] = all_merged(w)
-    assert w.runner.review.left_open([mr]) == [
-        OpenThread("acme-platform", mr.url, d, f"{mr.url}#note_{note}", "app/login.py", 12)]
-
-
 def test_a_resolved_thread_and_a_plain_comment_are_not_left_open(w):
     """GitLab cannot resolve a plain comment ("LGTM"): it is never resolved, and not a thread left open. A reply makes
     a thread of it, which is."""
@@ -2634,7 +2624,8 @@ def test_a_resolved_thread_and_a_plain_comment_are_not_left_open(w):
     asked = w.gl.note(1, "reviewer", "Why not keep the old name?")
     w.gl.note(1, "j.doe", "It clashes with the new API", discussion=asked)
     w.gl.note(1, "ci-bot", "added 1 commit", system=True)
-    assert [t.discussion_id for t in w.runner.review.left_open(all_merged(w))] == [asked]
+    mrs = all_merged(w)
+    assert [t.discussion_id for t in w.runner.review.left_open(mrs, w.runner.review._notes_by_repo(mrs))] == [asked]
 
 
 def test_a_thread_without_a_note_by_a_person_is_not_left_open_by_people(tmp_path):
@@ -2650,16 +2641,9 @@ def test_a_thread_without_a_note_by_a_person_is_not_left_open_by_people(tmp_path
                   path="app/login.py", line=5)
         _, replied = scanner_findings(w, 2)
         w.gl.note(1, "reviewer", "This one is real, the token ends up in the log", discussion=replied)
-        assert [t.discussion_id for t in w.runner.review.left_open(all_merged(w))] == [replied]
-
-
-def test_each_merged_mr_names_its_own_open_threads(w):
-    two_mrs(w)
-    platform = w.gl.note(1, "reviewer", "Should this also log the failed attempt?", path="app/login.py", line=20)
-    theme = w.gl.note(2, "j.doe", "The colour is off in dark mode", path="s.css", line=1)
-    mrs = all_merged(w)
-    assert [(t.repo, t.mr_url, t.discussion_id) for t in w.runner.review.left_open(mrs)] == [
-        ("acme-platform", mrs[0].url, platform), ("acme-theme", mrs[1].url, theme)]
+        mrs = all_merged(w)
+        threads = w.runner.review.left_open(mrs, w.runner.review._notes_by_repo(mrs))
+        assert [t.discussion_id for t in threads] == [replied]
 
 
 def test_a_merge_request_the_host_no_longer_has_is_left_out(w):
@@ -2668,7 +2652,7 @@ def test_a_merge_request_the_host_no_longer_has_is_left_out(w):
     theme = w.gl.note(2, "j.doe", "The colour is off in dark mode", path="s.css", line=1)
     mrs = all_merged(w)
     w.gl.mrs.remove(w.gl.mr(1))                     # deleted on GitLab since: its discussions answer 404
-    assert [t.discussion_id for t in w.runner.review.left_open(mrs)] == [theme]
+    assert [t.discussion_id for t in w.runner.review.left_open(mrs, w.runner.review._notes_by_repo(mrs))] == [theme]
 
 
 def test_a_code_host_that_does_not_answer_raises_and_the_threads_are_read_once_it_is_back(w):
@@ -2677,10 +2661,10 @@ def test_a_code_host_that_does_not_answer_raises_and_the_threads_are_read_once_i
     mrs = all_merged(w)
     w.gl.status = 503
     with pytest.raises(ServiceError):
-        w.runner.review.left_open(mrs)
+        w.runner.review._notes_by_repo(mrs)
     w.gl.status = None
     w.clock.advance(15 * 60)                         # past the pause the outage set
-    assert [t.discussion_id for t in w.runner.review.left_open(mrs)] == [d]
+    assert [t.discussion_id for t in w.runner.review.left_open(mrs, w.runner.review._notes_by_repo(mrs))] == [d]
 
 
 # -- what the merge leaves open, on the ticket's merged comment (_still_open) ----------------------------------------

@@ -17,7 +17,7 @@ from arceus_runner.screening import Verdict
 
 from .conftest import GL_TOKEN, YT_TOKEN, example_raw, machine_free, org_words
 from .harness import ended, git, take, World
-from .test_review import fix_and_settle, later, sends
+from .test_review import fix_and_settle, later, merged_comments, merged_text, sends
 
 APPROVER_TOKEN = "glpat-approver-token-789"
 APPROVER = {"user": "acme-review-bot", "token_env": "GITLAB_REVIEW_TOKEN"}
@@ -2930,11 +2930,6 @@ def test_a_judged_merge_request_closed_after_the_ticket_was_let_go_is_no_longer_
     assert not [r for r in w.gl.requests[calls:] if r.url.path.endswith("/merge_requests/5")]
 
 
-def _task_merged(w: World) -> list[str]:
-    """The comment that ends the agent's task once its merge requests are merged."""
-    return [c for c in w.bot_comments() if "[arceus:merged]" in c]
-
-
 def test_a_merge_names_the_note_where_the_last_review_left_suggestions_and_how_many(w):
     """The suggestions stay in the review's note on the merge request; the ticket points to it."""
     publish(w)
@@ -2947,11 +2942,9 @@ def test_a_merge_names_the_note_where_the_last_review_left_suggestions_and_how_m
     w.tick()
     assert w.store.task("ACME-1").state == "done"
     url = w.gl.mrs[0]["web_url"]
-    assert _task_merged(w) == [
-        f"All merge requests of this task are merged; the runner has stopped following it:\n- {url}\n\n"
-        "Still open, for people to take up.\n\nSuggestions of the last code review, not blocking:\n"
-        f"- acme-platform: 2 in the review's note {url}#note_{note['id']}\n\n[arceus:merged]"]
-    assert "Name it clearer" not in _task_merged(w)[0] and "redirect" not in _task_merged(w)[0]
+    assert merged_comments(w) == [merged_text(url, "Suggestions of the last code review, not blocking:\n"
+                                                   f"- acme-platform: 2 in the review's note {url}#note_{note['id']}")]
+    assert "Name it clearer" not in merged_comments(w)[0] and "redirect" not in merged_comments(w)[0]
 
 
 def test_a_merge_after_a_last_review_without_suggestions_names_none(w):
@@ -2968,9 +2961,7 @@ def test_a_merge_after_a_last_review_without_suggestions_names_none(w):
     assert w.store.review("ACME-1.review-2").outcome == "approved"
     w.gl.mrs[0]["state"] = "merged"
     w.tick()
-    url = w.gl.mrs[0]["web_url"]
-    assert _task_merged(w) == [
-        f"All merge requests of this task are merged; the runner has stopped following it:\n- {url}\n\n[arceus:merged]"]
+    assert merged_comments(w) == [merged_text(w.gl.mrs[0]["web_url"])]
 
 
 def test_a_request_in_the_bots_mr_gets_the_bots_eyes_not_the_approvers(w):
