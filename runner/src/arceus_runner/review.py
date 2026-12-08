@@ -42,6 +42,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -198,6 +199,17 @@ def _with_section(text: str, section: str) -> str:
     """`section` before the round's "What to do", so the instructions stay last."""
     head, sep, tail = text.partition("\n## What to do\n")
     return f"{head.rstrip()}\n{section}{sep}{tail}" if sep else f"{text.rstrip()}\n{section}"
+
+
+@dataclass(frozen=True)
+class OpenThread:
+    """A thread people left open on a merge request (ReviewLoop.left_open): where it is, never what it says."""
+    repo: str
+    mr_url: str
+    discussion_id: str
+    url: str               # its first note, the link to the thread
+    path: str | None       # the file and line of a thread on the diff
+    line: int | None
 
 
 class ReviewLoop:
@@ -362,6 +374,12 @@ class ReviewLoop:
     def _approvers(self, n: Note) -> bool:
         """The code review's own note, signed by the approver rather than by the bot."""
         return n.author == getattr(self.host, "approver", "") and "<!-- arceus:" in n.body
+
+    def _by_people(self, n: Note) -> bool:
+        """A note a person wrote: not the bot's, not the code review's own, not by an account of
+        `code_host.ignore_authors` (a scanner's). Which threads are people's (open_threads, left_open) goes by it."""
+        return (n.author != self.cfg.code_host.bot_user and not self._approvers(n)
+                and not self.cfg.code_host.ignores(n.author))
 
     @staticmethod
     def _note_text(mr, n: Note) -> str:
@@ -846,8 +864,7 @@ class ReviewLoop:
             for did, thread in threads.items():
                 if (mr.repo, did) in skip or all(n.resolved for n in thread):
                     continue
-                people = [n for n in thread if n.author != bot and not self._approvers(n)
-                          and not self.cfg.code_host.ignores(n.author)]
+                people = [n for n in thread if self._by_people(n)]
                 had = {str(n.id) for n in people if _note_signal(mr, n.id) in taken}
                 if len(had) < len(people):
                     blocks.append((mr.repo, thread, had))
@@ -874,6 +891,32 @@ class ReviewLoop:
             used += len(block)
             writers += [n.author for n in thread if n.author != bot]
         return "\n".join(lines).rstrip() + "\n", list(dict.fromkeys(writers))
+
+    def left_open(self, mrs) -> list[OpenThread]:
+        """The threads people left open on these merge requests, merged ones too, in the order the code host lists
+        them: each one that can be resolved and is not, with a note by a person in it (_by_people, as in
+        open_threads: an ignored account's finding counts once a person replied in its thread). A plain comment
+        cannot be resolved (Note.resolvable), so a "LGTM" is never open, nor is anything on a host that cannot say.
+
+        `mrs`: the task's merge requests as the store has them; their state is not read again. A code host that does
+        not answer raises ServiceError, so what is built from them waits for a later poll rather than going without
+        them; a merge request the host no longer has is left out.
+        """
+        out = []
+        for mr in mrs:
+            try:
+                notes = self.host.notes(mr.project_id, mr.iid, mr.url)
+            except NotFound:
+                continue
+            threads: dict[str, list[Note]] = {}
+            for n in notes:
+                if not n.system:
+                    threads.setdefault(n.discussion_id, []).append(n)
+            for did, thread in threads.items():
+                if any(n.resolvable and not n.resolved for n in thread) and any(map(self._by_people, thread)):
+                    first = thread[0]
+                    out.append(OpenThread(mr.repo, mr.url, did, first.url, first.path, first.line))
+        return out
 
     def _compose(self, task: Task, signals: list[Signal], batch_id: str | None = None,
                  threads: list[str] | None = None) -> str:

@@ -321,6 +321,9 @@ class Note:
     url: str
     commit: str | None = None  # the version of the merge request a diff comment was written on
     resolved: bool = False
+    # Its thread is one people can resolve: a comment on the diff or in a thread, not a plain comment ("LGTM"),
+    # which stays unresolved for good. False where the host cannot tell: no thread then counts as left open.
+    resolvable: bool = False
 
 
 @dataclass(frozen=True)
@@ -358,6 +361,8 @@ class CodeHost(Protocol):
       what the reviewer ran itself counts.
     - Conflict detection: conflict=None; the agent learns of a conflict from people instead.
     - Threads: reply() posting a plain comment on the merge request; it carries the same marker.
+    - Threads people can resolve: Note.resolvable False; no thread is named as left open when the merge requests
+      are merged.
     - One thread by its id: `thread(repo_id, iid, mr_url, discussion_id) -> list[Note] | None`, None when the host
       does not know that id. Not declared below on purpose: an adapter inheriting this class must not get a stub
       that answers None. Without it a reply is posted even to a thread missing from the listing; a 404 to it leaves
