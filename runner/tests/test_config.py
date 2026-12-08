@@ -273,6 +273,30 @@ def test_the_engines_own_checks_are_shown_with_their_status(tmp_path):
     assert doctor({**team, "status": "fail"})["bulava.engine.review_team"].status == "fail"
     assert doctor({**team, "status": "unexpected"})["bulava.engine.review_team"].status == "warn"  # not understood
     assert doctor()["bulava.doctor"].status == "warn"
+    assert doctor(team)["bulava.doctor"].status == "ok"  # a doctor that answers clears its own earlier failure
+
+
+def test_a_doctor_that_answers_again_clears_its_timeout(tmp_path):
+    from datetime import datetime
+    from types import SimpleNamespace
+    from arceus_runner.engine import EngineError
+    from arceus_runner.health import engine_doctor
+    from arceus_runner.loop import Runner
+
+    def failing():
+        raise EngineError("night-shift.sh: timed out after 120s")
+
+    loop = Runner.__new__(Runner)
+    loop.health, loop.health_detail, loop.health_since = {}, {}, {}
+    loop.notifier = None
+    loop.events = SimpleNamespace(emit=lambda *a, **kw: None)
+    loop.store = SimpleNamespace(set_state=lambda *a: None)
+    loop.now = datetime.now
+    loop._record_health(engine_doctor(SimpleNamespace(doctor=failing)))
+    assert loop.health["bulava.doctor"] == "fail"
+    ok = {"name": "engine.profile", "status": "ok", "detail": "server"}
+    loop._record_health(engine_doctor(SimpleNamespace(doctor=lambda: {"checks": [ok]})))
+    assert loop.health["bulava.doctor"] == "ok"
 
 
 def test_a_service_that_would_not_come_back_after_a_reboot_is_named(monkeypatch):

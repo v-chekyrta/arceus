@@ -75,7 +75,10 @@ def engine_doctor(engine: Engine) -> list[Check]:
         detail = c.get("detail")
         out.append(Check(f"bulava.{c.get('name')}", status,
                          detail if isinstance(detail, str) else json.dumps(detail, ensure_ascii=False)[:300]))
-    return out or [Check("bulava.doctor", "warn", "doctor returned no checks")]
+    if not out:
+        return [Check("bulava.doctor", "warn", "doctor returned no checks")]
+    # The doctor itself answered: said by name, so a failure it had before (a timeout) does not stay on.
+    return [Check("bulava.doctor", "ok", f"{len(out)} checks")] + out
 
 
 def autostart(units: tuple[str, ...] = ("bulava-engine", "runner"), run=subprocess.run) -> list[Check]:
