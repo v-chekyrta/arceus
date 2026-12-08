@@ -65,8 +65,9 @@ A volume no task's container was seen using (a person's, another project's, a co
 - only folders of those kinds, owned by the user the runner runs as;
 - nothing in the folder has changed for `tmp_after` (12 h; `null` keeps them all);
 - no process of the program that makes such a folder (`claude`, `chrome`) and is still running started before that last change: whatever made the folder started before it was made, so it is not among them;
-- no process of this user works in it or names it on its command line, and no container, running or stopped, mounts it or a folder above it;
-- the processes and the containers could be read: without `/proc` or with Docker not answering, every folder stays.
+- a Claude Code project folder (named after the project's path, every character but letters and digits a dash) is opened again by every session started in that project: it stays while a `claude` process works there;
+- no process of this user works in it, names it on its command line or has a file in it open, and no container, running or stopped, mounts it or a folder above it;
+- all of that could be read: without `/proc`, with a live `claude` or `chrome` process whose working folder, command line or open files cannot be read, or with Docker missing or not answering, every folder stays. Processes that changed to this user from root (its systemd manager, an sshd session) hide those from it as well; they make no such folders, and are not waited for.
 
 Each folder is checked again right before it goes, and removed as the `.arceus` folders are. One holding folders another user made (a container that ran as root and wrote into a bind mount) is only reported with its size: the runner cannot remove them, a person or `systemd-tmpfiles` (10 days for `/tmp` on Ubuntu) can.
 

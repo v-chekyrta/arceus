@@ -2575,7 +2575,7 @@ def test_a_finished_sessions_scratchpad_and_chrome_profile_go_from_the_temporary
     chrome = leftover(world, ".com.google.Chrome.xYz", old)
     other = leftover(world, "not-an-agents-folder", old)
     # A claude and a chrome started after every one of them changed: none of them made these.
-    world.running = [Running("claude", world.now - timedelta(hours=1), "/home/arceus/workspace", "claude --x"),
+    world.running = [Running("claude", world.now - timedelta(hours=1), "/home/arceus/qa", "claude --x"),
                      Running("chrome", world.now - timedelta(hours=1), "/", "chrome --user-data-dir=/elsewhere")]
     result = world.cleanup.run("full", "test")
     for d in (pad, project, profile, chrome):
@@ -2615,6 +2615,54 @@ def test_temporary_folders_are_kept_when_processes_or_containers_cannot_be_read(
     result = world.cleanup.run("full", "test")
     assert result["status"] == "partial" and not any("Error" in e for e in result["errors"]), result["errors"]
     assert pad.exists()
+
+
+def test_a_hidden_claude_or_chrome_keeps_the_temporary_folder_and_a_hidden_systemd_does_not(world):
+    pad = leftover(world, claude_dir(world, "s/1"), world.now - timedelta(hours=13))
+    hidden = lambda comm: Running(comm, world.now, "", "", (), readable=False)  # noqa: E731
+    world.running = [hidden("systemd"), hidden("sshd-session"), hidden("claude")]
+    result = world.cleanup.run("full", "test")
+    assert str(pad.resolve()) not in world.items(result) and pad.exists()
+    world.running = [hidden("systemd"), hidden("(sd-pam)"), hidden("sshd-session")]
+    result = world.cleanup.run("full", "test")
+    assert world.items(result)[str(pad.resolve())] == ("delete", "done")
+
+
+def test_a_temporary_folder_stays_while_docker_cannot_say_what_it_mounts(world):
+    pad = leftover(world, claude_dir(world, "s/1"), world.now - timedelta(hours=13))
+    world.docker.available = lambda: False  # no client: containers may still run and mount it
+    result = world.cleanup.run("full", "test")
+    assert str(pad.resolve()) not in world.items(result) and pad.exists()
+    world.docker.available = lambda: True
+    calls = []
+
+    def running():
+        calls.append(1)
+        if len(calls) > 1:
+            world.docker.available = lambda: False  # gone between the plan and the removal
+        return []
+    world.cleanup.running = running
+    result = world.cleanup.run("full", "test")
+    assert world.items(result)[str(pad.resolve())] == ("delete", "kept") and pad.exists()
+
+
+def test_a_temporary_folder_with_a_file_open_or_its_project_at_work_stays(world):
+    old = world.now - timedelta(hours=13)
+    pad = leftover(world, claude_dir(world, "s/1"), old)
+    project = leftover(world, claude_dir(world, "-home-arceus-workspace"), old)
+    world.running = [
+        # a child of a finished session still writing into the scratchpad through its stdout
+        Running("bash", old - timedelta(hours=1), "/", "bash -c make", (str(pad.resolve() / "f0"),)),
+        # a session started later in the project the folder is named after: it opens the folder again
+        Running("claude", world.now - timedelta(minutes=5), "/home/arceus/workspace", "claude"),
+    ]
+    result = world.cleanup.run("full", "test")
+    planned = world.items(result)
+    assert str(pad.resolve()) not in planned and str(project.resolve()) not in planned
+    assert pad.exists() and project.exists()
+    world.running = [Running("claude", world.now - timedelta(minutes=5), "/home/arceus/other", "claude")]
+    result = world.cleanup.run("full", "test")
+    assert world.items(result)[str(project.resolve())] == ("delete", "done")
 
 
 def test_a_temporary_folder_is_asked_about_again_right_before_it_goes(world):
@@ -2689,7 +2737,36 @@ def test_own_processes_reads_when_each_started_and_says_none_without_proc(tmp_pa
     (d / "stat").write_text(f"4242 (chrome) {' '.join(fields)}\n")
     (d / "cwd").symlink_to(tmp_path)
     (d / "cmdline").write_bytes(b"chrome\0--user-data-dir=/tmp/x")
+    (d / "fd").mkdir()
+    (d / "fd" / "1").symlink_to(tmp_path / "out.log")
     (proc / "self").mkdir()  # not a process
     [r] = own_processes(proc)
     assert (r.comm, r.cwd, r.cmd) == ("chrome", str(tmp_path), "chrome --user-data-dir=/tmp/x")
-    assert r.started == datetime.fromtimestamp(1700000060, UTC)
+    assert r.started == datetime.fromtimestamp(1700000060, UTC) and r.files == (str(tmp_path / "out.log"),)
+
+
+def test_own_processes_marks_a_live_process_it_cannot_read(tmp_path, monkeypatch):
+    from arceus_runner.machine import own_processes
+    proc = tmp_path / "proc"
+    proc.mkdir()
+    (proc / "stat").write_text("cpu 1 2 3\nbtime 1700000000\n")
+    for pid in ("10", "11"):
+        d = proc / pid
+        d.mkdir()
+        (d / "stat").write_text(f"{pid} (claude) S 1 " + " ".join(["0"] * 17) + " 100\n")
+        (d / "cwd").symlink_to(tmp_path)
+        (d / "cmdline").write_bytes(b"claude")
+        (d / "fd").mkdir()
+    real = os.readlink
+
+    def readlink(path, *a, **kw):
+        if str(path).endswith("/11/cwd"):
+            raise PermissionError(13, "Permission denied")  # a live claude whose folder is not ours to read
+        return real(path, *a, **kw)
+    monkeypatch.setattr("arceus_runner.machine.os.readlink", readlink)
+    hidden = [r for r in own_processes(proc) if not r.readable]
+    assert [(r.comm, r.cwd, r.files) for r in hidden] == [("claude", "", ())]
+    # one that ended while it was read is simply not there
+    monkeypatch.setattr("arceus_runner.machine.os.readlink", lambda path, *a, **kw: (_ for _ in ()).throw(
+        FileNotFoundError(2, "gone")) if str(path).endswith("/11/cwd") else real(path, *a, **kw))
+    assert [r.comm for r in own_processes(proc)] == ["claude"]

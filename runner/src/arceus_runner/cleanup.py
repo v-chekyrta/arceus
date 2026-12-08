@@ -96,12 +96,14 @@ ENGINE_BUSY_RECHECK = timedelta(minutes=10)
 OBSERVE_EVERY = timedelta(minutes=2)  # how often labelled containers' anonymous volumes are noted between passes
 HISTORY = timedelta(days=90)
 ORDER = ("process", "container", "network", "volume", "image", "repo", "branch", "folder", "tmp")
-# What agents' tools leave in the temporary folder, by shell pattern below it, and the program that makes it. A
-# folder is a finished process's once every process of that program still running started after its last change:
-# whatever made it started before it was made.
-TMP_KINDS = (("claude-{uid}/s/*", "claude"), ("claude-{uid}/*", "claude"),
-             ("puppeteer_dev_chrome_profile-*", "chrome"), ("playwright_chromiumdev_profile-*", "chrome"),
-             (".com.google.Chrome.*", "chrome"), ("com.google.Chrome.*", "chrome"))
+# What agents' tools leave in the temporary folder, by shell pattern below it, the program that makes it, and
+# whether a later process opens it again. A folder of one process is a finished one's once every process of that
+# program still running started after its last change: whatever made it started before it was made. Claude Code's
+# per-project folder is named after the project's path and opened again by every session started there.
+TMP_KINDS = (("claude-{uid}/s/*", "claude", False), ("claude-{uid}/*", "claude", True),
+             ("puppeteer_dev_chrome_profile-*", "chrome", False), ("playwright_chromiumdev_profile-*", "chrome", False),
+             (".com.google.Chrome.*", "chrome", False), ("com.google.Chrome.*", "chrome", False))
+TMP_PROGRAMS = tuple(dict.fromkeys(program for _, program, _ in TMP_KINDS))
 START_SLACK = 2.0  # seconds: /proc's start times come from a boot time in whole seconds
 UNKNOWN_SHOWN, PLANNED_SHOWN = 200, 100  # how many of each a pass's summary lists
 # The age rules: what each frees is measured on Docker's own count, the type of `docker system df` it shrinks.
@@ -940,14 +942,12 @@ class Cleanup:
         another user (root) inside it cannot be removed by the runner: such a folder is only reported."""
         if self.tmp_root is None or self.c.tmp_after is None:
             return []
-        if not self.docker.available():
-            self.seen_binds = []
         running = self.running()
         if running is None or self.seen_binds is None:
-            return []  # nobody can say what is unused
+            return []  # nobody can say what is unused (no Docker to ask included)
         items = []
-        for path, program in self._tmp_candidates():
-            stats, why = self._tmp_check(path, program, running, self.seen_binds)
+        for path, program, shared in self._tmp_candidates():
+            stats, why = self._tmp_check(path, program, shared, running, self.seen_binds)
             if stats is None or why:
                 continue
             idle = _span(self.now() - datetime.fromtimestamp(stats.changed, UTC))
@@ -960,22 +960,23 @@ class Cleanup:
                 items.append(Item("tmp", str(path), str(path), "delete",
                                   f"unchanged for {idle}, and no {program} process that could have made it runs",
                                   independent=True,
-                                  detail={"bytes": stats.bytes, "parent": str(path.parent), "program": program}))
+                                  detail={"bytes": stats.bytes, "parent": str(path.parent), "program": program,
+                                          "shared": shared}))
         return items
 
-    def _tmp_candidates(self) -> list[tuple[Path, str]]:
+    def _tmp_candidates(self) -> list[tuple[Path, str, bool]]:
         root, found, seen = self.tmp_root, [], set()
-        for pattern, program in TMP_KINDS:
+        for pattern, program, shared in TMP_KINDS:
             for p in sorted(root.glob(pattern.format(uid=os.getuid()))):
                 if self._out_of_time():
                     raise TimeoutError(f"{root}: {OUT_OF_TIME}")
                 if p in seen or p == root / f"claude-{os.getuid()}" / "s":
                     continue
                 seen.add(p)
-                found.append((p, program))
+                found.append((p, program, shared))
         return found
 
-    def _tmp_check(self, path: Path, program: str, running: list[Running],
+    def _tmp_check(self, path: Path, program: str, shared: bool, running: list[Running],
                    binds: list[str]) -> tuple[TreeStats | None, str | None]:
         """Its size and last change, and why it stays (None: it may go)."""
         try:
@@ -985,8 +986,15 @@ class Cleanup:
         if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid():
             return None, "not a plain folder of this user"
         target = str(path)
-        if any(inside(r.cwd, (target,)) or target in r.cmd for r in running):
-            return None, "a process of this user works in it or names it"
+        # What makes these folders hides nothing from its own user; a hidden process of another program (the user's
+        # systemd manager, an sshd session) makes none of them.
+        if any(not r.readable and r.comm.startswith(TMP_PROGRAMS) for r in running):
+            return None, "a claude or chrome process of this user cannot be read"
+        if any(inside(r.cwd, (target,)) or target in r.cmd or any(inside(f, (target,)) for f in r.files)
+               for r in running):
+            return None, "a process of this user works in it, names it or has a file in it open"
+        if shared and any(r.comm.startswith(program) and _project_folder(r.cwd) == path.name for r in running):
+            return None, f"a {program} session works in the project it is named after"
         if any(inside(b, (target,)) or inside(target, (b,)) for b in binds):
             return None, "a container mounts it"
         stats = tree_stats(path, self._out_of_time)
@@ -1398,11 +1406,13 @@ class Cleanup:
         running = self.running()
         if running is None:
             return self._kept(it, "this user's processes could not be read")
+        if not self.docker.available():
+            return self._kept(it, "Docker cannot be asked what its containers mount")
         try:
-            binds = _binds(self.docker.containers()) if self.docker.available() else []
+            binds = _binds(self.docker.containers())
         except DockerError as e:
             return self._kept(it, f"Docker did not say what its containers mount ({e})")
-        stats, why = self._tmp_check(path, it.detail["program"], running, binds)
+        stats, why = self._tmp_check(path, it.detail["program"], it.detail.get("shared", True), running, binds)
         if why == "gone":
             return "gone"
         if why:
@@ -1543,6 +1553,12 @@ def release_note(store: TaskStore, task_id: str) -> str | None:
 def _binds(containers: list[dict]) -> list[str]:
     """The host folders containers mount, stopped ones included: a folder one of them mounts is in use."""
     return [m["Source"] for c in containers for m in c.get("Mounts") or [] if m.get("Type") == "bind" and m.get("Source")]
+
+
+def _project_folder(cwd: str) -> str:
+    """The name Claude Code gives a project's folder in the temporary folder: its path, every character other than
+    a letter or a digit made a dash."""
+    return re.sub(r"[^A-Za-z0-9]", "-", cwd)
 
 
 def _disposable(c: dict) -> bool:

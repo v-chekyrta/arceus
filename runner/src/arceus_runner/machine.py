@@ -162,11 +162,15 @@ class Running:
     started: datetime
     cwd: str
     cmd: str
+    files: tuple[str, ...] = ()  # what its open descriptors point to
+    readable: bool = True  # False: alive, but its folder, command line or descriptors are hidden (cwd, cmd, files empty)
 
 
 def own_processes(proc: Path = Path("/proc"), out_of_time: Callable[[], bool] = lambda: False) -> list[Running] | None:
-    """Every process of this user, with when it started. None when /proc cannot be read (not Linux): then nobody
-    can say a folder is unused."""
+    """Every process of this user, with when it started, where it works, its command line and open files. None
+    without /proc (not Linux). A live process whose folder, command line or descriptors cannot be read (one that
+    changed to this user from root, like the user's systemd manager or an sshd session) is there with
+    `readable=False`; one that ended meanwhile is left out."""
     try:
         btime = int(next(line.split()[1] for line in (proc / "stat").read_text().splitlines()
                          if line.startswith("btime")))
@@ -182,12 +186,24 @@ def own_processes(proc: Path = Path("/proc"), out_of_time: Callable[[], bool] = 
             if d.stat().st_uid != me:
                 continue
             s = _stat(int(d.name), proc)
+            if s is None:
+                continue  # it ended
+            started = datetime.fromtimestamp(btime + s[2] / hz, UTC)
             cwd = os.readlink(d / "cwd")
             cmd = (d / "cmdline").read_bytes().replace(b"\0", b" ").decode(errors="replace").strip()
+            files = []
+            for f in os.scandir(d / "fd"):
+                try:
+                    files.append(os.readlink(f.path))
+                except FileNotFoundError:
+                    continue  # closed meanwhile
+        except (FileNotFoundError, ProcessLookupError):
+            continue  # it ended while it was read
         except OSError:
+            if s is not None:
+                out.append(Running(s[1], started, "", "", (), readable=False))
             continue
-        if s:
-            out.append(Running(s[1], datetime.fromtimestamp(btime + s[2] / hz, UTC), cwd, cmd))
+        out.append(Running(s[1], started, cwd, cmd, tuple(files)))
     return out
 
 
