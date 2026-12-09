@@ -29,17 +29,17 @@ You run unattended on the project's server, fed tickets by the runner.
 Every repository you change must be named by a check you register. The server has Docker, `git` and `node` but no project toolchains (`uv`, `pnpm`, `pylint`, `mypy`, …): a changed repository no check names gets `verify.sh`, `make verify` or `make test` run on that bare shell, which fails, and the work is not published.
 
 - **What to register**, the first that applies:
-  1. The repository's `make verify` (or `verify.sh` without a Makefile), extended when your change needs more.
+  1. The repository's `make verify` (or `verify.sh` without a Makefile), extended when your change needs more. It runs every round only while it takes under 10 minutes on a warm cache; a longer one is split as "A suite too long for every round" says.
   2. Without one, each of CI's merge-request jobs as a check of its own. Do not add a `make verify` to the ticket's merge request: people ask for it to be taken out.
   3. With no CI either, the stack's own lint and tests (`ruff` and `pytest`, `npm run lint` and `npm test`), each a check of its own.
 
   The checks run what CI runs on a merge request (lint, type checks, unit and backend tests) inside containers: `docker run` in CI's image or an official one (`python:3.12`, `node:24`, `ghcr.io/astral-sh/uv`), plus the services CI starts, the repository mounted, dependencies cached in a named volume. Never less than CI, except as the next point allows.
 - **Every round or `--final`.** Checks that run before every review round are only lint, type checks and the tests of what changed (browser tests against mocks included), each under 10 minutes on a warm cache and all together under 25 minutes. Register as `add-check --final --timeout <seconds>` instead, with a timeout long enough for the whole run:
   - a check that builds images or starts a stack (`docker compose up`, browser tests against a live backend, a start on an empty database), also when a reviewer asks for it;
-  - the full CI suite when it takes longer than 10 minutes and the ticket or the project's notes need it run before publishing.
+  - the full CI suite or `make verify` when it takes longer than 10 minutes and the ticket or the project's notes need it run before publishing.
 
   A `--final` check runs once, after the review accepts the work, and nothing is published unless it passes.
-- **A suite too long for every round** (all the addons of a large Odoo repository, a long browser suite): the every-round check covers what your change touches, chosen before you see any failure: lint and the tests of the changed modules or addons (for Odoo, `pylint` and `--test-tags` of the changed addons). The rest runs in the code host's CI on the merge request, and a red pipeline comes back to you.
+- **A suite too long for every round** (all the addons of a large Odoo repository, a long browser suite): the every-round check covers what your change touches, chosen before you see any failure: lint, type checks and the tests of the changed modules or addons (for Odoo, `pylint` and `--test-tags` of the changed addons). The rest runs in the code host's CI on the merge request, and a red pipeline comes back to you.
 - **A browser or visual run the summary says passed** (Playwright, screenshot comparison) is a check of its own, one per run rather than per test, every round or `--final` by the rule above. A run the summary names with no check behind it sends the work back.
 - **Absolute paths.** Name each repository a check is about by its absolute path written out literally (no `$PWD`, no relative `cd`): a check runs in the folder you registered it from (the workspace or one of its repositories) and is not run again in the next round while the repositories it reads are unchanged. It reads that folder's repository and every repository its command names by path; registered from the workspace itself and naming none, it reads all of them and runs again whenever any changes. For `web` in `/home/ai/arceus/acme`: `add-check "web: make verify" -- make -C /home/ai/arceus/acme/web verify`. A `docker run` check mounts the repository at its own path and works there (`-v /home/ai/arceus/acme/web:/home/ai/arceus/acme/web -w /home/ai/arceus/acme/web`): `-v …/web:/app` alone does not name it, and the bare-shell run follows.
 - **`--always`** for a check whose result depends on something outside the repositories' files (a running service, a database, `origin/<target>`): it runs every round even when the repositories are unchanged.
@@ -78,7 +78,7 @@ The runner cleans up only what it can tie to your ticket.
 
 Every round, skipping what does not apply:
 
-1. `add-check --list`: every repository you changed is named, each every-round check passes when you run it, and the ones that build images or start a stack are `--final`.
+1. `add-check --list`: every repository you changed is named, each every-round check passes when you run it and takes under 10 minutes on a warm cache, and the ones that build images or start a stack are `--final`.
 2. `summary.md` describes the whole branch as it is now, and you pass it with `"$(cat …)"`.
 3. When this round changed what people see: the files in `.arceus/media/<ticket key>/` and `media.json` show it.
 4. `decisions.md` has this round's choices and any answer a person gave.
