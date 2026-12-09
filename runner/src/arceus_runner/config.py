@@ -240,6 +240,7 @@ class CodeHostConfig(Strict):
     # {commit_subject} (the subject of a commit the MR brings in, chosen as docs/task-lifecycle.md says).
     mr_title: str = "{key}: {summary}"
     approver: Approver | None = None  # review_agent: who approves; without it the review only comments
+    ignore_authors: list[str] = []  # username masks (e.g. a scanner's) whose MR notes the runner does not listen to
 
     _check_env = field_validator("token_env")(_env_name)
 
@@ -278,12 +279,32 @@ class CodeHostConfig(Strict):
         """The placeholders mr_title names; the validator lets through only those of MR_TITLE_FIELDS, as they are."""
         return frozenset(name for _, name, _, _ in string.Formatter().parse(self.mr_title) if name is not None)
 
+    @field_validator("ignore_authors")
+    @classmethod
+    def _masks(cls, v: list[str]) -> list[str]:
+        if any(not m or m != m.strip() for m in v):
+            raise ValueError("no empty masks, nor spaces around one")
+        return v
+
+    def ignores(self, user: str) -> bool:
+        """The username matches a mask of ignore_authors. Case-sensitive, as the runner compares usernames
+        everywhere else: one spelling per account, whatever the platform."""
+        return any(fnmatch.fnmatchcase(user, m) for m in self.ignore_authors)
+
     @model_validator(mode="after")
     def _approver(self) -> CodeHostConfig:
         if self.approver and self.approver.user == self.bot_user:
             raise ValueError("approver.user must be another account than bot_user: the bot authors the MRs")
         if self.approver and self.approver.token_env == self.token_env:
             raise ValueError("approver.token_env must name the approver's own token, not the bot's")
+        return self
+
+    @model_validator(mode="after")
+    def _ignored(self) -> CodeHostConfig:
+        # The runner finds its own posts by their author: ignoring the bot or the approver would post them again.
+        for key, user in (("bot_user", self.bot_user), ("approver.user", self.approver and self.approver.user)):
+            if user and self.ignores(user):
+                raise ValueError(f"ignore_authors must not match {key} ({user}): the runner reads its own notes")
         return self
 
 

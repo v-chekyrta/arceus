@@ -2,7 +2,8 @@
 
 For every task in Code Review the runner reads each of its MRs on the code host (integrations.CodeHost):
 
-- review notes by people, in every discussion, so a late reply in an old thread is seen too. A note that mentions
+- review notes by people, in every discussion, so a late reply in an old thread is seen too (not by the accounts of
+  `code_host.ignore_authors`, such as a scanner's, whose notes are never a request). A note that mentions
   the bot (`@<bot_user>`, as the host writes a mention) is a request to it. A note without the mention is people
   talking to each other and wakes nothing, unless the relevance classifier is on (relevance.py): then a note
   written after the MR was published and the classifier switched on, in a thread still open, is read by it once
@@ -324,12 +325,18 @@ class ReviewLoop:
 
     def _notes(self, task: Task, mr, now: str) -> None:
         """The requests to the agent among the MR's notes: one that mentions the bot, and one the relevance
-        classifier takes for the agent's (_for_agent). Each is a signal once, with the bot's 👀 on it."""
+        classifier takes for the agent's (_for_agent). Each is a signal once, with the bot's 👀 on it. A note by an
+        account of `code_host.ignore_authors` is neither, and the classifier is never asked about it. The notes are
+        filtered here, not by the code host: such a note stays the context of a person's reply in its thread, in
+        the thread that goes to the agent (_threads), in a thread left open (open_threads) and in what the
+        classifier reads before the reply (_item)."""
         reviewer = self.d.reviewer
         notes = self.host.notes(mr.project_id, mr.iid, mr.url)
         for n in notes:
             if n.system or n.author == self.cfg.code_host.bot_user:
                 continue  # the host's own notes and the bot's are never a request
+            if self.cfg.code_host.ignores(n.author):
+                continue  # an account the project does not listen to (a scanner's): never a request, nor asked about
             if self._approvers(n):
                 continue  # the code review's own note, signed by the approver; the person behind it may still ask
             if reviewer and reviewer.is_mr_command(n.body):
@@ -807,7 +814,9 @@ class ReviewLoop:
         out; one with a note the agent does not have (none addressed to it, a reply people wrote to each other after
         one that was, a note the classifier was sure is not for the agent or has not answered on yet) comes along
         whole, so the reply is read with what it answers, the notes it has marked as already asked of it: context,
-        not a second request.
+        not a second request. Notes by accounts of `code_host.ignore_authors` (a scanner's findings) do not count:
+        a thread with no other notes by people is left out, so they never fill the room people's threads need; one a
+        person replied in comes along whole, the finding as the context of the reply.
 
         They wake nothing on their own: people talk to each other there. But a comment on the ticket that sends the
         agent to them ("discussions have been added to the MR") can only be followed when they come along,
@@ -837,7 +846,8 @@ class ReviewLoop:
             for did, thread in threads.items():
                 if (mr.repo, did) in skip or all(n.resolved for n in thread):
                     continue
-                people = [n for n in thread if n.author != bot and not self._approvers(n)]
+                people = [n for n in thread if n.author != bot and not self._approvers(n)
+                          and not self.cfg.code_host.ignores(n.author)]
                 had = {str(n.id) for n in people if _note_signal(mr, n.id) in taken}
                 if len(had) < len(people):
                     blocks.append((mr.repo, thread, had))
