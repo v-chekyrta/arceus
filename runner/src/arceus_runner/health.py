@@ -32,12 +32,15 @@ def disk(cfg: Config) -> Check:
     return Check("disk_free", status, f"{free:.0f}% free ({usage.free // 2**30} GB)")
 
 
+RAM_UNREAD = "cannot read /proc/meminfo"  # a warning that says nothing about how much memory is free
+
+
 def ram(cfg: Config, meminfo: Path = Path("/proc/meminfo")) -> Check:
     try:
         lines = dict(line.split(":", 1) for line in meminfo.read_text().splitlines() if ":" in line)
         avail_gb = int(lines["MemAvailable"].split()[0]) / 2**20
     except (OSError, KeyError, ValueError):
-        return Check("ram_available", "warn", "cannot read /proc/meminfo")
+        return Check("ram_available", "warn", RAM_UNREAD)
     status: Status = "warn" if avail_gb < cfg.health.ram_warn_gb else "ok"
     return Check("ram_available", status, f"{avail_gb:.1f} GB available")
 

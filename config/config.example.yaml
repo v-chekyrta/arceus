@@ -302,11 +302,11 @@ cleanup:
   # llm_model: auto                    # with llm: advise, the model and how long it may take
   # llm_timeout: 3m
   # stopped_after: 30m                 # an exited container this long is a leftover, not a step
-  # retry_after: 1h                    # after a pass with errors (doubling each time), and on low disk
+  # retry_after: 1h                    # after a pass with errors (doubling each time), and on low disk or memory
   # max_duration: 10m                  # one pass at most
   # stash: true                        # uncommitted leftovers on a finished task's branch go to `git stash`
   # branches: true                     # local branches of finished tasks, when the code host has their commits
-  # processes: true                    # dev servers whose agent session is gone
+  # processes: true                    # dev servers whose agent session is gone, commands Codex left running
   protect:                             # never touched (plus arceus-observability and arceus.keep=true)
     compose_projects: []               # e.g. the dev stack's compose project
     images: []                         # e.g. [postgres, "node:*"]: never removed by any rule

@@ -29,7 +29,9 @@ it goes only when a task's labelled container was seen using it (`observe`, and 
 once no container has used it for `orphaned_volumes_after`. One nobody can be tied to is only counted, unless
 `prune_unowned_volumes` says to prune them host-wide. What agents' tools leave in the temporary folder (Claude
 Code's scratchpads, headless Chrome profiles) names no task: a folder of those kinds goes once unchanged for
-`tmp_after` and no process of its program still running started before its last change (`_plan_tmp`). Uncommitted
+`tmp_after` and no process of its program still running started before its last change (`_plan_tmp`). A command
+Codex left running when it ended (its sandbox launcher's parent is no longer Codex) is killed with its whole session
+in every pass (`_plan_strays`): nothing reads it, and one that never ends eats memory until a reboot. Uncommitted
 files go to `git stash`, never away. A pass has `max_duration`: every docker and git command gets what is left of
 it. With `cleanup.llm: advise`, Claude (no tools) comments on what the rules could not place; the comment is for a
 person, and never removes anything.
@@ -40,7 +42,8 @@ When (all of it inside the runner's tick, so nothing else switches the workspace
   a full pass;
 - no pass for `force_every`: a full pass at the first free moment, before the next ticket; while a task works,
   an `independent` pass, which touches only what cannot be the running task's;
-- low disk: a pass every `retry_after`; after a pass with errors, the next one waits `retry_after`, doubling.
+- low disk or low memory: a pass every `retry_after`; after a pass with errors, the next one waits `retry_after`,
+  doubling.
 
 A full pass also needs the engine quiet: a task the runner sees as waiting may still have a live session.
 
@@ -74,8 +77,8 @@ from arceus_runner.dockerops import Docker, DockerError, read_size, size_bytes
 from arceus_runner.engine import Engine, EngineError
 from arceus_runner.events import EventLog
 from arceus_runner.gitops import Git, GitError
-from arceus_runner.machine import (OUT_OF_TIME, Proc, Running, TreeStats, inside, kill_process, own_processes,
-                                  remove_tree, scan_processes, tree_size, tree_stats)
+from arceus_runner.machine import (OUT_OF_TIME, Proc, Running, Stray, TreeStats, codex_strays, inside, kill_process,
+                                  own_processes, remove_tree, scan_processes, tree_size, tree_stats)
 from arceus_runner.times import docker_time
 
 OBSERVABILITY = "arceus-observability"  # observability/compose.yaml
@@ -270,6 +273,7 @@ class Situation:
     # A test run at work in a folder of its own: it holds nothing of the workspace (nothing made there is its by
     # time), but an agent is at work, so no full pass, which needs the machine quiet.
     apart: bool = False
+    memory_pressure: bool = False  # health says memory is low
 
 
 Advise = Callable[[dict], list[tuple[int, str, str]]]
@@ -281,7 +285,8 @@ class Cleanup:
                  now: Callable[[], datetime] = lambda: datetime.now(UTC), mono: Callable[[], float] = time.monotonic,
                  procs: Callable[[tuple[str, ...]], list[Proc]] = scan_processes,
                  kill: Callable[[Proc], str] = kill_process, tmp_root: Path | None = None,
-                 running: Callable[[], list[Running] | None] | None = None):
+                 running: Callable[[], list[Running] | None] | None = None,
+                 strays: Callable[[], list[Stray]] | None = None):
         self.cfg = cfg
         self.c = cfg.cleanup
         self.store = store
@@ -297,6 +302,7 @@ class Cleanup:
         # The temporary folder agents' tools write to; None: not looked at (only the runner's own loop sets it).
         self.tmp_root = Path(os.path.realpath(tmp_root)) if tmp_root else None
         self.running = running or (lambda: own_processes(out_of_time=self._out_of_time))
+        self.strays = strays or (lambda: codex_strays(out_of_time=self._out_of_time))
         self.seen_binds: list[str] | None = None  # the last plan's folders containers mount; None: not listed
         self.mode = "report" if cfg.mode == "observe" or self.c.mode == "report" else "act"
         ws = cfg.paths.workspace
@@ -390,14 +396,15 @@ class Cleanup:
         def stale(t: datetime | None, gap: timedelta) -> bool:
             return t is None or now - t >= gap
 
-        disk = sit.disk_pressure and stale(last_try, self.c.retry_after)
-        independent = "daily" if stale(last_any, self.c.force_every) else "disk" if disk else retry
+        low = stale(last_try, self.c.retry_after) and ("disk" if sit.disk_pressure else
+                                                       "memory" if sit.memory_pressure else None)
+        independent = "daily" if stale(last_any, self.c.force_every) else low or retry
         if not free:
             return None, independent
         if stale(last_full, self.c.force_every):
             return "daily", independent
-        if disk:
-            return "disk", independent
+        if low:
+            return low, independent
         if self.idle_since and now - self.idle_since >= self.c.idle_after and stale(last_full, self.c.min_interval):
             return "idle", independent
         return retry or full_retry, independent
@@ -520,7 +527,7 @@ class Cleanup:
              deadline: float | None = None) -> tuple[list[Item], list[str]]:
         """Everything that would go (or that nobody owns) and why. Reads only."""
         owners = self._owners()
-        steps = [self._plan_docker, self._plan_folders, self._plan_tmp]
+        steps = [self._plan_docker, self._plan_folders, self._plan_tmp, self._plan_strays]
         self.seen_binds = None
         if scope == "full":
             steps += [self._plan_repos, self._plan_processes]
@@ -1171,6 +1178,25 @@ class Cleanup:
                                   task=key, detail={**detail, "ticks": p.ticks}))
         return items
 
+    def _plan_strays(self, owners: Owners) -> list[Item]:
+        """Commands Codex left running when it ended (machine.codex_strays): nothing reads their output, and one
+        that never ends holds its memory until the machine restarts, since a runner restart leaves the processes
+        it started. They name no task and cannot be the running task's work, so they go in every pass."""
+        if not self.c.processes:
+            return []
+        items = []
+        for s in self.strays():
+            big = s.members[-2] if len(s.members) > 1 else s.leader  # the command itself, not its launcher
+            # Only the program's name is kept, never its arguments: a command given to Codex may carry a token,
+            # and the report goes to the database, events.jsonl and Loki.
+            items.append(Item(
+                "process", f"{s.leader.pid}:{s.leader.ticks}", f"{_program(big.cmd)} (pid {big.pid})", "kill",
+                "a command Codex started and left running when it ended", independent=True,
+                detail={"pid": s.leader.pid, "cmd": _program(big.cmd), "cwd": big.cwd,
+                        "started": _iso(s.leader.started), "bytes": s.rss,
+                        "members": [[m.pid, m.ticks, _program(m.cmd)] for m in s.members]}))
+        return items
+
     # -- doing it -----------------------------------------------------------------------------
 
     def _out_of_time(self) -> bool:
@@ -1421,8 +1447,16 @@ class Cleanup:
         return remove_tree(path, Path(it.detail["parent"]), it, out_of_time=self._out_of_time)
 
     def _do_process(self, run_id: str, it: Item) -> str:
+        if "members" in it.detail:  # a stray's session: each process by its own start time, its launcher last
+            started = _ts(it.detail["started"]) or self.now()
+            results = [self._kill(Proc(pid, ticks, started, it.detail["cwd"], cmd, False))
+                       for pid, ticks, cmd in it.detail["members"]]
+            return "done" if "done" in results else results[-1]
         p = Proc(int(it.ref.split(":")[0]), int(it.ref.split(":")[1]), _ts(it.detail["started"]) or self.now(),
                  it.detail["cwd"], it.detail["cmd"], False)
+        return self._kill(p)
+
+    def _kill(self, p: Proc) -> str:
         if self.kill is kill_process and self._deadline is not None:
             # SIGTERM, then at most what is left of the pass for it to end before SIGKILL.
             return kill_process(p, wait=max(0.0, min(10.0, self._deadline - self.mono())))
@@ -1502,7 +1536,7 @@ class Cleanup:
             # Docker's own count for each age rule that ran: build_cache, dangling_images, unused_images.
             summary["freed_by_rule"] = dict(self.freed_by_rule)
         if scope == "independent":
-            summary["deferred"] = "the workspace's repositories, compose containers and processes wait for a free workspace"
+            summary["deferred"] = "the workspace's repositories, compose containers and dev servers wait for a free workspace"
         return summary
 
     def last_runs(self) -> dict[str, dict]:
@@ -1547,6 +1581,11 @@ def release_note(store: TaskStore, task_id: str) -> str | None:
             "you use any of these, build, seed or start it again. If something cannot be made again (a download or "
             "a registry fails), do not skip the check that needs it: say what is missing and declare the outcome "
             "blocked.")
+
+
+def _program(cmd: str) -> str:
+    """The name of the program a command line runs, without its folder or arguments."""
+    return os.path.basename(cmd.split(maxsplit=1)[0]) if cmd.strip() else "?"
 
 
 def _binds(containers: list[dict]) -> list[str]:

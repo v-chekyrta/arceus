@@ -156,6 +156,85 @@ def scan_processes(roots: tuple[str, ...], proc: Path = Path("/proc"),
     return out
 
 
+CODEX_SANDBOX = "codex-linux-sandbox"  # what Codex runs each command it is given under, in a session of its own
+
+
+@dataclass(frozen=True)
+class Stray:
+    """A command Codex started and left running when it ended: the sandbox launcher's session, which nothing reads
+    or writes any more. Codex is its launcher's parent for as long as it lives, so a launcher whose parent is not
+    Codex is one whose Codex is gone."""
+    leader: Proc                 # the launcher, the session's leader
+    members: tuple[Proc, ...]    # every process of its session, the newest first, the leader last
+    rss: int                     # bytes the session holds in memory
+
+
+def _stat_fields(pid: int, proc: Path) -> tuple[str, list[str]] | None:
+    """(command name, the fields after it) from /proc/<pid>/stat: [1] parent, [3] session, [19] start ticks,
+    [21] resident pages."""
+    try:
+        text = (proc / str(pid)).joinpath("stat").read_text()
+    except OSError:
+        return None
+    return text[text.index("(") + 1:text.rindex(")")], text[text.rindex(")") + 2:].split()
+
+
+def codex_strays(proc: Path = Path("/proc"), out_of_time: Callable[[], bool] = lambda: False) -> list[Stray]:
+    """This user's sessions led by Codex's sandbox launcher whose parent is no longer a `codex` process (Linux;
+    elsewhere none). A launcher that is not its session's leader is left alone: its session may hold others."""
+    try:
+        btime = int(next(line.split()[1] for line in (proc / "stat").read_text().splitlines()
+                         if line.startswith("btime")))
+    except (OSError, StopIteration, ValueError):
+        return []
+    hz, me, page = os.sysconf("SC_CLK_TCK"), os.getuid(), os.sysconf("SC_PAGE_SIZE")
+    info: dict[int, tuple[str, list[str]]] = {}
+    mine: set[int] = set()
+    for n, d in enumerate(proc.iterdir(), 1):
+        if n % 128 == 0 and out_of_time():
+            raise TimeoutError(f"processes: {OUT_OF_TIME}")
+        if d.name.isdigit() and (s := _stat_fields(int(d.name), proc)):
+            info[int(d.name)] = s
+            try:
+                if d.stat().st_uid == me:
+                    mine.add(int(d.name))
+            except OSError:
+                pass
+
+    def as_proc(pid: int) -> Proc | None:
+        try:
+            cwd = os.readlink(proc / str(pid) / "cwd")
+            cmd = (proc / str(pid) / "cmdline").read_bytes().replace(b"\0", b" ").decode(errors="replace").strip()
+        except OSError:
+            cwd, cmd = "", ""
+        if not cmd and _stat_fields(pid, proc) is None:
+            return None  # it ended
+        ticks = int(info[pid][1][19])
+        return Proc(pid, ticks, datetime.fromtimestamp(btime + ticks / hz, UTC), cwd, cmd or info[pid][0], False)
+
+    out = []
+    for pid in sorted(mine):
+        comm, f = info[pid]
+        if int(f[3]) != pid or not comm.startswith("codex"):
+            continue
+        try:
+            argv0 = (proc / str(pid) / "cmdline").read_bytes().split(b"\0", 1)[0].decode(errors="replace")
+        except OSError:
+            continue
+        if os.path.basename(argv0) != CODEX_SANDBOX:
+            continue
+        parent = info.get(int(f[1]))
+        if parent and parent[0].startswith("codex"):
+            continue  # its Codex still runs
+        session = [p for p in mine if p != pid and int(info[p][1][3]) == pid]
+        members = [m for p in sorted(session, key=lambda p: -int(info[p][1][19])) + [pid] if (m := as_proc(p))]
+        if not members or members[-1].pid != pid:
+            continue
+        rss = sum(int(info[p][1][21]) for p in session + [pid]) * page
+        out.append(Stray(members[-1], tuple(members), rss))
+    return out
+
+
 @dataclass(frozen=True)
 class Running:
     """One of this user's processes, anywhere: what may still use a folder in the temporary folder."""

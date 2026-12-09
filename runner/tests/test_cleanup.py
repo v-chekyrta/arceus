@@ -3,15 +3,18 @@
 from __future__ import annotations
 
 import copy
+import json
 import os
+import signal
 import subprocess
 import sys
+import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
 
-from arceus_runner import loop
+from arceus_runner import health, loop
 from arceus_runner.cleanup import AdviceUnavailable, ClaudeAdvisor, Cleanup, Item, Situation
 from arceus_runner.config import Config
 from arceus_runner.db import ReviewStore
@@ -19,7 +22,8 @@ from arceus_runner.dockerops import DockerError
 from arceus_runner.engine import EngineError
 from arceus_runner.events import EventLog
 from arceus_runner.gitops import Git
-from arceus_runner.machine import Proc, Running, TreeStats, kill_process, remove_tree, scan_processes
+from arceus_runner.machine import (Proc, Running, Stray, TreeStats, codex_strays, kill_process, remove_tree,
+                                  scan_processes)
 from arceus_runner.metrics import Metrics
 
 from .conftest import FakeClock, example_raw, providers, read_events
@@ -64,6 +68,7 @@ class World:
         self.sys_tmp = tmp / "systmp"  # stands for /tmp: the real one is never looked at by a test
         self.sys_tmp.mkdir(exist_ok=True)
         self.running: list[Running] | None = []
+        self.strays: list[Stray] = []
         self.killed: list[int] = []
         self.advice = None
         self.store = ReviewStore(self.cfg.paths.db)
@@ -82,7 +87,7 @@ class World:
                        git=Git(None, "ACME Agent", "bot@example.com"), engine=self.engine,
                        advise=(lambda ctx: self.advice(ctx)) if self.advice else None,
                        now=lambda: self.now, mono=self.mono, procs=lambda roots: self.procs, kill=kill,
-                       tmp_root=self.sys_tmp, running=lambda: self.running)
+                       tmp_root=self.sys_tmp, running=lambda: self.running, strays=lambda: self.strays)
 
     def task(self, key: str, state: str, *, branch: str | None = None, updated: datetime | None = None,
              failed_at: datetime | None = None, repo: str = "") -> None:
@@ -706,6 +711,174 @@ def test_scan_finds_orphans_and_spares_live_sessions(tmp_path):
         scan_processes((str(ws),), proc, out_of_time=lambda: True)
 
 
+def stray(leader: int, *commands: tuple[int, str], rss: int = 10 * 2**30) -> Stray:
+    """A launcher Codex left, with the commands of its session, the newest last as given."""
+    at = T0 - timedelta(hours=21)
+    head = Proc(leader, leader * 10, at, "/srv/ws", "codex-linux-sandbox --sandbox-policy-cwd /srv/ws", False)
+    rest = [Proc(pid, pid * 10, at, "/srv/ws", cmd, False) for pid, cmd in commands]
+    return Stray(head, tuple(reversed(rest)) + (head,), rss)
+
+
+def test_a_command_codex_left_running_goes_with_its_session_even_while_a_task_works(world):
+    world.task("ACME-3", "dispatched")
+    holder = world.store.task("ACME-3")
+    world.hold("ACME-3", T0 - timedelta(hours=30))
+    secret = "glpat-SECRET0123456789"
+    world.strays = [stray(500, (501, f"/usr/bin/python3 -B -c \nTOKEN='{secret}'\n"),
+                          (502, "/usr/bin/python3 /usr/bin/markdown-it"))]
+    result = world.cleanup.run("independent", "memory", holder)
+    assert world.items(result) == {"python3 (pid 501)": ("kill", "done")}
+    assert world.killed == [502, 501, 500]  # the newest first, its launcher last
+    item = result["planned"][0]
+    assert "Codex" in item["why"] and item["kind"] == "process"
+    row = world.store.conn.execute("SELECT detail FROM cleanup_items WHERE kind = 'process'").fetchone()
+    assert '"bytes": 10737418240' in row[0]
+    # Only program names leave the machine's process table: not the report, the database nor the events.
+    stored = json.dumps([tuple(r) for r in world.store.conn.execute("SELECT * FROM cleanup_items")])
+    stored += json.dumps([tuple(r) for r in world.store.conn.execute("SELECT * FROM cleanups")])
+    assert secret not in json.dumps(result) and secret not in stored
+    assert secret not in world.cfg.paths.events.read_text()
+
+
+def test_commands_codex_left_are_only_listed_in_report_mode_and_kept_with_processes_off(tmp_path):
+    w = World(tmp_path, cleanup_mode="report")
+    try:
+        w.strays = [stray(500, (501, "sleep 1000"))]
+        result = w.cleanup.run("full", "manual")
+        assert w.items(result) == {"sleep (pid 501)": ("kill", "planned")} and w.killed == []
+    finally:
+        w.close()
+    w = World(tmp_path / "off", processes=False)
+    try:
+        w.strays = [stray(500, (501, "sleep 1000"))]
+        assert w.items(w.cleanup.run("full", "manual")) == {} and w.killed == []
+    finally:
+        w.close()
+
+
+def test_scan_finds_the_sessions_codex_left_and_spares_those_of_a_live_codex(tmp_path):
+    proc = tmp_path / "proc"
+    proc.mkdir()
+    (proc / "stat").write_text("cpu 1 2 3\nbtime 1700000000\n")
+
+    def add(pid: int, ppid: int, sid: int, comm: str, cmd: str, ticks: int = 500, rss: int = 1000) -> None:
+        d = proc / str(pid)
+        d.mkdir()
+        # After the comm: state, ppid, pgrp, session, …, start ticks (the 20th), vsize, rss (the 22nd).
+        fields = ["S", str(ppid), str(sid), str(sid)] + ["0"] * 15 + [str(ticks), "0", str(rss)]
+        (d / "stat").write_text(f"{pid} ({comm}) {' '.join(fields)}\n")
+        (d / "cwd").symlink_to(tmp_path)
+        (d / "cmdline").write_bytes(cmd.replace(" ", "\0").encode())
+
+    sandbox = "/opt/codex/bin/codex-linux-sandbox --sandbox-policy-cwd /ws --apply-seccomp-then-exec -- /bin/bash"
+    add(1, 0, 1, "systemd", "/sbin/init")
+    add(100, 1, 100, "node", "node /opt/codex/bin/codex.js exec")
+    add(101, 100, 100, "codex", "/opt/codex/bin/codex exec")
+    add(110, 101, 110, "codex", sandbox)                     # its Codex runs
+    add(111, 110, 110, "python3", "python3 build.py")
+    add(200, 1, 200, "codex", sandbox, ticks=300)           # its Codex is gone
+    add(201, 200, 200, "python3", "python3 -B -c report", ticks=310, rss=2_500_000)
+    add(202, 201, 200, "markdown-it", "/usr/bin/python3 /usr/bin/markdown-it", ticks=320, rss=70_000)
+    add(300, 1, 1, "codex", sandbox)                         # not its session's leader
+    add(400, 1, 400, "codex", "/opt/codex/bin/codex exec")   # Codex itself, not its launcher
+    page = os.sysconf("SC_PAGE_SIZE")
+    found = codex_strays(proc)
+    assert [s.leader.pid for s in found] == [200]
+    assert [m.pid for m in found[0].members] == [202, 201, 200]
+    assert found[0].rss == (2_500_000 + 70_000 + 1000) * page
+    assert found[0].leader.ticks == 300
+    with pytest.raises(TimeoutError):
+        for pid in range(1000, 1300):
+            add(pid, 1, pid, "sleep", "sleep 1")
+        codex_strays(proc, out_of_time=lambda: True)
+
+
+@pytest.mark.skipif(not hasattr(os, "pidfd_open"), reason="pidfd and /proc are Linux only")
+def test_a_real_command_left_by_codex_is_found_and_killed_with_its_session(tmp_path):
+    """The launcher is a real process run as Codex runs it (the `codex` program under the name
+    `codex-linux-sandbox`), in a session of its own, whose parent (this test) is not Codex; its child stands for
+    the command that never ends."""
+    codex = tmp_path / "codex"
+    codex.symlink_to(sys.executable)  # the kernel names a process after the file it runs
+    script = "import subprocess, time; subprocess.Popen(['sleep', '300']); time.sleep(300)"
+    child = subprocess.Popen(["bash", "-c", f'exec -a codex-linux-sandbox {codex} -c "{script}"'],
+                             start_new_session=True)
+    try:
+        for _ in range(50):
+            found = [s for s in codex_strays() if s.leader.pid == child.pid]
+            if found and len(found[0].members) == 2:
+                break
+            time.sleep(0.1)
+        assert found and [m.cmd.split()[0] for m in found[0].members] == ["sleep", "codex-linux-sandbox"]
+        assert found[0].rss > 0
+        assert all(kill_process(m, wait=5) == "done" for m in found[0].members)
+        assert child.wait(timeout=10) != 0
+        assert not [s for s in codex_strays() if s.leader.pid == child.pid]
+    finally:
+        try:
+            os.killpg(child.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        child.wait(timeout=10)
+
+
+@pytest.mark.skipif(not hasattr(os, "pidfd_open"), reason="pidfd and /proc are Linux only")
+def test_a_pass_kills_the_session_codex_left_and_spares_one_whose_codex_runs(world, tmp_path):
+    """Real processes through a real pass: a launcher whose parent is this test (its Codex is gone) and one whose
+    parent is a running `codex`. Only this test's own processes are offered to the pass, so a real host's are
+    never touched."""
+    codex = tmp_path / "codex"
+    codex.symlink_to(sys.executable)  # the kernel names a process after the file it runs
+
+    def launcher(body: str) -> str:
+        return f"exec -a codex-linux-sandbox {codex} -c \"{body}\""
+    endless = "import subprocess, time; subprocess.Popen(['sleep', '300']); time.sleep(300)"
+    left = subprocess.Popen(["bash", "-c", launcher(endless)], start_new_session=True)
+    live_codex = subprocess.Popen(
+        [str(codex), "-c", "import subprocess, sys, time; subprocess.Popen(['bash', '-c', sys.argv[1]], "
+                           "start_new_session=True); time.sleep(300)", launcher(endless)],
+        start_new_session=True)
+    ours = {left.pid, live_codex.pid}
+    try:
+        def strays() -> list[Stray]:
+            return [s for s in codex_strays() if s.leader.pid in ours]
+
+        def live_launcher() -> int | None:
+            for d in Path("/proc").iterdir():
+                try:
+                    stat = (d / "stat").read_text()
+                except (OSError, ValueError):
+                    continue
+                if d.name.isdigit() and int(stat[stat.rindex(")") + 2:].split()[1]) == live_codex.pid:
+                    return int(d.name)
+            return None
+        for _ in range(100):
+            launched = live_launcher()
+            if launched and strays() and len(strays()[0].members) == 2:
+                break
+            time.sleep(0.1)
+        assert launched, "the live Codex's launcher did not start"
+        ours.add(launched)
+        assert [s.leader.pid for s in strays()] == [left.pid]  # the live one is not a stray
+        world.cleanup = Cleanup(world.cfg, world.store, world.events, docker=world.docker,
+                                git=Git(None, "A", "a@a"), engine=world.engine, now=lambda: world.now,
+                                mono=world.mono, procs=lambda roots: [], tmp_root=world.sys_tmp,
+                                running=lambda: [], strays=strays)
+        result = world.cleanup.run("independent", "memory")
+        assert [(i["name"].split()[0], i["result"]) for i in result["planned"]] == [("sleep", "done")]
+        assert left.wait(timeout=15) != 0
+        assert live_codex.poll() is None and Path(f"/proc/{launched}").exists()
+        assert strays() == []
+    finally:
+        for pid in ours:
+            try:
+                os.killpg(pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
+        left.wait(timeout=10)
+        live_codex.wait(timeout=10)
+
+
 @pytest.mark.skipif(not hasattr(os, "pidfd_open"), reason="pidfd is Linux only")
 def test_kill_process_signals_exactly_that_process():
     child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
@@ -803,6 +976,26 @@ def test_low_disk_brings_a_pass_forward_but_not_on_every_tick(world):
     world.cleanup.maybe_run(low)
     world.cleanup.maybe_run(low)
     assert [t for t, _, _ in runs(world)] == ["daily", "disk"]
+
+
+def test_low_memory_brings_a_pass_forward_but_not_on_every_tick(world):
+    world.task("ACME-3", "dispatched")
+    holder = world.store.task("ACME-3")
+    world.hold("ACME-3", T0 - timedelta(hours=1))
+    world.cleanup.maybe_run(FREE)
+    world.now += timedelta(minutes=30)
+    world.strays = [stray(500, (501, "sleep 1000"))]
+    low = Situation(holder, False, False, memory_pressure=True)
+    world.cleanup.maybe_run(low)
+    assert len(runs(world)) == 1  # retry_after (1h) since the last pass
+    world.now += timedelta(minutes=31)
+    world.cleanup.maybe_run(low)
+    world.cleanup.maybe_run(low)
+    assert runs(world) == [("daily", "full", "succeeded"), ("memory", "independent", "succeeded")]
+    assert world.killed == [501, 500]
+    world.now += timedelta(hours=2)
+    world.cleanup.maybe_run(Situation(None, False, False, memory_pressure=True))
+    assert runs(world)[-1] == ("memory", "full", "succeeded")
 
 
 def test_errors_make_a_partial_pass_that_is_retried_with_a_growing_pause(world):
@@ -955,12 +1148,29 @@ def test_runner_tick_runs_cleanup_and_metrics_show_it(tmp_path, secrets, monkeyp
                                              {"status": "succeeded", "mode": "report"}) == T0.timestamp()
 
 
+def test_runner_brings_a_pass_forward_on_measured_low_memory_only(tmp_path, secrets):
+    w = World(tmp_path)
+    w.task("ACME-3", "dispatched")
+    runner = loop.Runner.__new__(loop.Runner)
+    runner.cleanup, runner.store, runner.delivery, runner.events = w.cleanup, w.store, None, w.events
+    runner.health, runner.health_detail = {}, {}
+    runner.clean_up(False)  # the daily pass
+    w.now += timedelta(hours=2)
+    runner.health = {"ram_available": "warn"}
+    runner.health_detail = {"ram_available": ("warn", health.RAM_UNREAD)}
+    runner.clean_up(False)
+    assert [t for t, _, _ in runs(w)] == ["daily"]  # an unreadable /proc/meminfo measures nothing
+    runner.health_detail = {"ram_available": ("warn", "1.2 GB available")}
+    runner.clean_up(False)
+    assert runs(w)[-1] == ("memory", "independent", "succeeded")
+
+
 def test_runner_tells_cleanup_who_holds_the_workspace(tmp_path, secrets):
     w = World(tmp_path)
     w.task("ACME-3", "dispatched")
     runner = loop.Runner.__new__(loop.Runner)
     runner.cleanup, runner.store, runner.delivery, runner.events = w.cleanup, w.store, None, w.events
-    runner.health = {"disk_free": "fail"}
+    runner.health, runner.health_detail = {"disk_free": "fail"}, {}
     runner.clean_up(False)
     assert runs(w) == [("daily", "independent", "succeeded")]
     assert w.store.workspace_holds() == [("ACME-3", iso(T0).replace("Z", ".000Z"), iso(T0).replace("Z", ".000Z"))]

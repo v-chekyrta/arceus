@@ -17,7 +17,7 @@ A test run in a folder of its own (`qa.workspace`, [qa.md](qa.md)) never holds t
 | networks | empty ones labelled for a finished task or belonging to its compose project | networks made by hand (compose `external:`); empty ones nobody can be tied to (reported) |
 | images | built with a finished task's label, when no container uses them; by age, untagged images and, if enabled, tagged ones (below) | images a container uses, stopped ones included; `arceus.keep=true`, `protect.images`, a protected compose project's images |
 | repositories | uncommitted files on a finished task's branch go to `git stash` (`arceus-cleanup …`); the task's local branch once the host has its commits or it is exactly what was published to a merged MR | ignored files (`node_modules`, builds); anything on a branch that is no finished task's |
-| processes | dev servers started in the workspace while a finished task held it, with no `tmux`, `claude` or `codex` above them | anything below a live session |
+| processes | dev servers started in the workspace while a finished task held it, with no `tmux`, `claude` or `codex` above them; commands Codex left running when it ended (below), in every pass | anything below a live session |
 | temporary folder | the run user's folders agents' tools leave in `/tmp`, once unused (below) | anything else in `/tmp`; another user's folders |
 
 **A task left waiting.** A merge request can wait days for review, and its containers and test databases wait with it. With `release_after` (say `3d`), a task that waits that long with no work loses what can be made again. Owning something does not prove that, so for a waiting task the rules ask for a mark:
@@ -73,11 +73,18 @@ Each folder is checked again right before it goes, and removed as the `.arceus` 
 
 Everything else is **reported**, never removed, for a person to clean by hand: unlabelled containers and volumes, empty networks, unused tagged images by size, untagged images younger than `dangling_images_after` and anonymous volumes nobody can be tied to or not yet unused for `orphaned_volumes_after` (counts), and files beside the repositories in the workspace. A name that spells a task (`shop7173-mysql`) is shown as a hint, never as proof. `arceus-runner cleanup --last` shows the full report; Grafana counts it. With `llm: advise` Claude (no tools) adds a one-line opinion to each reported item.
 
+**Commands Codex left running.** Codex runs every command it is given under its sandbox launcher (`codex-linux-sandbox`), in a session of its own, and a long one goes on in the background while Codex carries on. When Codex ends, nothing stops those: the launcher passes to init and keeps running, outside every task. The runner's service stops only its main process (`KillMode=process`, so a restart keeps the engine's watchdogs), so restarting the runner does not stop them either. A command that never ends then holds its memory until the machine reboots. One example is a Markdown converter waiting for input that never comes, its output piling up in the script that called it.
+
+- What goes: a session of the run user led by the launcher whose parent is no longer a `codex` process. While Codex lives it is the launcher's parent, so this means that Codex is gone and nothing reads the command's output or can answer it.
+- Every process of that session goes, the newest first and the launcher last. Each is signalled through a handle taken after its start time was compared (SIGTERM, then SIGKILL).
+- Such a command names no task and cannot be the running task's work, so it goes in every pass, an independent one included. The report shows the program's name, never its arguments (a command may carry a token), and the memory its session held.
+- A launcher that is not its session's leader stays, since its session may hold other processes. `processes: false` turns this off together with the dev server rule.
+
 **When.** Inside the runner's tick, so nothing switches the workspace meanwhile:
 
 - the workspace has been free with no work waiting for `idle_after`, and the last full pass is `min_interval` old;
 - `force_every` (24 h) without a pass: a full pass at the first free moment, before the next ticket; while a task works all day, an independent pass that touches only labelled non-compose objects, `.arceus` folders of finished tasks and the temporary folder;
-- low disk (`disk_free` warns or fails): a pass every `retry_after`;
+- low disk (`disk_free` warns or fails) or low memory (`ram_available` warns with a measured figure, not because `/proc/meminfo` could not be read): a pass every `retry_after`;
 - never while Bulava still has a live session for a task the runner sees as waiting, or does not answer.
 
 A pass lasts at most `max_duration` (10 min). A pass with errors or cut short is `partial` or `interrupted` and is tried again after `retry_after`, doubling up to `force_every`; every removal is checked again right before it is made.

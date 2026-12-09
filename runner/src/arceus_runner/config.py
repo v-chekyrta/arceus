@@ -803,7 +803,7 @@ class CleanupConfig(Strict):
     idle_after: Duration = timedelta(minutes=15)   # the workspace free and no work waiting this long: a pass
     min_interval: Duration = timedelta(hours=6)    # never more often than this on idle alone
     force_every: Duration = timedelta(hours=24)    # a pass at least this often, busy or not
-    retry_after: Duration = timedelta(hours=1)     # after a pass with errors (doubles each time), and on low disk
+    retry_after: Duration = timedelta(hours=1)     # after a pass with errors (doubles each time), on low disk or memory
     max_duration: Duration = timedelta(minutes=10)
     stopped_after: Duration = timedelta(minutes=30)  # an exited container this long is a leftover, not a step
     # A task that waits (a review, an answer, `/continue`) this long with no work loses what can be made again:
@@ -832,7 +832,7 @@ class CleanupConfig(Strict):
     keep_notes: Duration = timedelta(days=90)     # .arceus/notes/<KEY>: reviewers ask weeks later
     stash: bool = True       # uncommitted leftovers on a finished task's branch go to `git stash`
     branches: bool = True    # local branches of finished tasks, when the code host has their commits
-    processes: bool = True   # dev servers whose agent session is gone
+    processes: bool = True   # dev servers whose agent session is gone, and commands Codex left running when it ended
     # The run user's folders in the temporary folder that agents' tools leave behind: Claude Code's session
     # scratchpads and per-project folders (`claude-<uid>/`), headless Chrome profiles. One goes once nothing in it
     # has changed this long and no process of its program still running started before that change. None: kept.

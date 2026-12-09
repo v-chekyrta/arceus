@@ -47,7 +47,7 @@ from arceus_runner.review import ReviewLoop
 from arceus_runner.engine import Engine
 from arceus_runner.events import EventLog
 from arceus_runner.gitops import Git, write_git_credentials
-from arceus_runner.health import engine_doctor, local_checks
+from arceus_runner.health import RAM_UNREAD, engine_doctor, local_checks
 from arceus_runner.metrics import Metrics
 from arceus_runner import notify
 from arceus_runner.notify import Notifier
@@ -439,9 +439,16 @@ class Runner:
             or (hasattr(self.store, "has_pending_review") and self.store.has_pending_review())))
         try:
             self.cleanup.maybe_run(Situation(holder, waiting, self.health.get("disk_free") in ("warn", "fail"),
-                                             since, apart=self._apart() is not None))
+                                             since, apart=self._apart() is not None,
+                                             memory_pressure=self._memory_low()))
         except Exception as e:  # cleanup must never stop the work it cleans up after
             self.events.emit("cleanup_failed", error=f"{type(e).__name__}: {e}")
+
+    def _memory_low(self) -> bool:
+        """Health measured too little memory: a warning that /proc/meminfo could not be read is no reason for a
+        pass."""
+        status, detail = self.health_detail.get("ram_available", (None, None))
+        return status == "warn" and detail != RAM_UNREAD
 
     def _holder(self):
         """The task in the shared workspace now: a running task, the ticket whose code review runs there, or a test
