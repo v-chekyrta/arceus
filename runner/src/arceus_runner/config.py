@@ -9,6 +9,7 @@ from __future__ import annotations
 import fnmatch
 import os
 import re
+import string
 from dataclasses import dataclass
 from datetime import time, timedelta
 from pathlib import Path
@@ -221,6 +222,10 @@ class Approver(Strict):
     _check_env = field_validator("token_env")(_env_name)
 
 
+MR_TITLE_FIELDS = ("key", "summary", "commit_subject")  # what code_host.mr_title may name
+_MR_TITLE_NAMES = ", ".join(f"{{{f}}}" for f in MR_TITLE_FIELDS)  # as a config error lists them
+
+
 class CodeHostConfig(Strict):
     """The `code_host:` section: what the runner needs from any host of git repositories with merge
     requests. A provider (gitlab.py) subclasses it with its own keys; `type` says which provider."""
@@ -231,6 +236,9 @@ class CodeHostConfig(Strict):
     exclude_repos: list[str] = []  # repositories of the scope the agent never gets
     branch_prefix: str = "agent/"
     mr_label: str = "agent"
+    # The title of an MR the runner opens: text with {key} (the ticket's id), {summary} (its summary) and
+    # {commit_subject} (the subject of a commit the MR brings in, chosen as docs/task-lifecycle.md says).
+    mr_title: str = "{key}: {summary}"
     approver: Approver | None = None  # review_agent: who approves; without it the review only comments
 
     _check_env = field_validator("token_env")(_env_name)
@@ -241,6 +249,34 @@ class CodeHostConfig(Strict):
         if not v.endswith("/") or v.startswith("/") or " " in v:
             raise ValueError("must look like 'agent/'")
         return v
+
+    @field_validator("mr_title")
+    @classmethod
+    def _title(cls, v: str) -> str:
+        # Each placeholder as it is, a brace itself doubled: anything else would fail or come out wrong in every
+        # MR the runner opens, so it is refused when the config is read.
+        try:
+            parts = list(string.Formatter().parse(v))
+        except ValueError:  # `{key`, `key}`, and also `{key!}` or `{key[}`, which str.format cannot read either
+            raise ValueError("a brace without its pair or a placeholder left unfinished: the placeholders are "
+                             f"{_MR_TITLE_NAMES}, a brace itself is written "
+                             "{{ or }}") from None
+        for _, name, spec, conversion in parts:
+            if name is None:
+                continue
+            if name not in MR_TITLE_FIELDS:  # `{}`, `{0}`, `{key.real}` and `{key[0]}` too
+                raise ValueError(f"{{{name}}} is not one of the placeholders {_MR_TITLE_NAMES}")
+            if spec or conversion:
+                raise ValueError(f"{{{name}}} is written without a !conversion or :format spec: the placeholders are "
+                                 f"{_MR_TITLE_NAMES}")
+        if not v.strip():
+            raise ValueError(f"must not be empty: text with the placeholders {_MR_TITLE_NAMES}")
+        return v
+
+    @property
+    def mr_title_fields(self) -> frozenset[str]:
+        """The placeholders mr_title names; the validator lets through only those of MR_TITLE_FIELDS, as they are."""
+        return frozenset(name for _, name, _, _ in string.Formatter().parse(self.mr_title) if name is not None)
 
     @model_validator(mode="after")
     def _approver(self) -> CodeHostConfig:

@@ -418,3 +418,74 @@ def test_the_examples_commented_register_and_token_names_pass_the_schema():
     raw["tracker"]["token_env"], raw["code_host"]["token_env"] = "YOUTRACK_TOKEN", "GITLAB_TOKEN"
     raw["code_host"]["approver"] = {"user": "acme-review-bot", "token_env": "GITLAB_REVIEW_TOKEN"}
     Config.model_validate(raw)
+
+
+PLACEHOLDERS = "{key}, {summary}, {commit_subject}"
+
+
+def titled(tmp_path: Path, template: str) -> Path:
+    """The example config with code_host.mr_title set to `template`."""
+    raw = example_raw()
+    raw["code_host"]["mr_title"] = template
+    return write(tmp_path, raw)
+
+
+def mr_title_problems(tmp_path: Path, template: str) -> list[str]:
+    """What loading the example config with this mr_title reports: an MR title the runner could not fill in, or would
+    fill in wrong, stops it at start rather than at each MR."""
+    with pytest.raises(ConfigError) as e:
+        load_config(titled(tmp_path, template))
+    return e.value.problems
+
+
+def test_an_mr_is_titled_with_the_ticket_key_and_summary_unless_mr_title_is_set():
+    assert load_config(EXAMPLE).code_host.mr_title == "{key}: {summary}"
+
+
+@pytest.mark.parametrize("template", ["{commit_subject}", "[{key}] {commit_subject}", "{summary} ({key})",
+                                      "{{{key}}} {summary}", "{key:}: {summary}"])
+def test_an_mr_title_with_the_known_placeholders_loads(tmp_path, template):
+    """`{{`/`}}` stand for a brace itself, as Python's str.format reads them; an empty format spec is no spec."""
+    assert load_config(titled(tmp_path, template)).code_host.mr_title == template
+
+
+@pytest.mark.parametrize("template, fields", [
+    ("{key}: {summary}", {"key", "summary"}),
+    ("{commit_subject} ({key}, {key})", {"commit_subject", "key"}),
+    ("{{commit_subject}} is text", set()),
+])
+def test_the_mr_title_fields_are_the_placeholders_the_template_names(tmp_path, template, fields):
+    """What publishing goes by to know whether a title needs the commits: a doubled brace is text, not a placeholder."""
+    assert load_config(titled(tmp_path, template)).code_host.mr_title_fields == fields
+
+
+@pytest.mark.parametrize("template, given", [
+    ("{ticket}: {summary}", "{ticket}"), ("{}: {summary}", "{}"), ("{0}", "{0}"), ("{key.real}", "{key.real}"),
+    ("{key[0]}", "{key[0]}"), ("{ticket!r}", "{ticket}"),
+])
+def test_an_mr_title_with_an_unknown_placeholder_is_refused_naming_the_placeholders(tmp_path, template, given):
+    assert mr_title_problems(tmp_path, template) == [
+        f"code_host.mr_title: {given} is not one of the placeholders {PLACEHOLDERS}"]
+
+
+@pytest.mark.parametrize("template, given", [
+    ("{key!r}", "{key}"), ("{summary:>10}", "{summary}"), ("{commit_subject!s:.50}", "{commit_subject}"),
+])
+def test_an_mr_title_placeholder_with_a_conversion_or_a_format_spec_is_refused(tmp_path, template, given):
+    assert mr_title_problems(tmp_path, template) == [
+        f"code_host.mr_title: {given} is written without a !conversion or :format spec: the placeholders are "
+        f"{PLACEHOLDERS}"]
+
+
+@pytest.mark.parametrize("template", ["{key}: {summary", "{key}}: {summary}", "{key!}: {summary}"])
+def test_an_mr_title_with_a_lone_brace_or_an_unfinished_placeholder_is_refused(tmp_path, template):
+    assert mr_title_problems(tmp_path, template) == [
+        "code_host.mr_title: a brace without its pair or a placeholder left unfinished: the placeholders are "
+        f"{PLACEHOLDERS}, a brace itself is written "
+        "{{ or }}"]
+
+
+@pytest.mark.parametrize("template", ["", "  "])
+def test_an_empty_mr_title_is_refused(tmp_path, template):
+    assert mr_title_problems(tmp_path, template) == [
+        f"code_host.mr_title: must not be empty: text with the placeholders {PLACEHOLDERS}"]
