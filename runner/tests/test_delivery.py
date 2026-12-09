@@ -1050,6 +1050,21 @@ def test_every_repository_of_the_group_is_open_to_the_agent(w):
         "ACME Agent <bot@example.com>|Arceus: workspace of GitLab group clients/acme")
 
 
+def test_the_workspace_tells_its_reviewers_what_waits_for_the_merge_and_that_answered_items_are_decided(w):
+    """Codex reviews a ticket's work in the workspace and reads its AGENTS.md, never ~/.claude/CLAUDE.md where the
+    server's notes are: the two rules of those notes a reviewer needs come before the list of repositories."""
+    take(w)
+    text = (w.cfg.paths.workspace / "AGENTS.md").read_text()
+    start, end = text.index("\n## When you review a ticket's work\n"), text.index("\n## Repositories\n")
+    assert start < end and text[start:end].count("\n- ") == 2
+    rules = " ".join(text[start:end].split())
+    assert ("Definition of Done that needs the merged code or a person (a check on Dev or Stage, a smoke test after "
+            "deploy, a sign-off, a pipeline schedule) cannot be done before the merge. It is no reason to answer "
+            "BLOCKED and no open item: list it as UNVERIFIED HERE") in rules
+    assert ("A review item the ticket's people already answered is decided for every later round, also when it is "
+            "raised again: follow their answer (the report quotes their words under `### Limitations`).") in rules
+
+
 def test_nested_repositories_never_enter_the_home(w):
     take(w)
     home = w.cfg.paths.workspace

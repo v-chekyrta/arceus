@@ -97,9 +97,11 @@ def project_notes_text(text: str, path: Path) -> str:
 
 
 def home_files(where: str, repos: list[Repo], home: Path, notes: str = "", reading: bool = False) -> dict[str, str]:
-    """What the agent finds where its session starts: what the folder is, its path, the repositories, and
-    the project's notes when there are any. `where` names the scope: GitLab group `clients/acme`. `reading`: a folder
-    of a test run's own (workspace_run.py), whose checkouts are there to be read, never changed."""
+    """What the agent finds where its session starts: what the folder is, its path, two rules for reviewing a
+    ticket's work, the repositories, and the project's notes when there are any. Those rules repeat two of the
+    server's notes (config/agent-notes.md) for Codex: its reviewers start in this folder and read its AGENTS.md, never
+    ~/.claude/CLAUDE.md. `where` names the scope: GitLab group `clients/acme`. `reading`: a folder of a test run's
+    own (workspace_run.py), whose checkouts are there to be read, never changed; it gets no reviewers' rules."""
     if reading:
         lines = [f"# {where}", "",
                  "This folder is not a project. Each folder in it is a checkout of a repository of the group at",
@@ -118,7 +120,17 @@ def home_files(where: str, repos: list[Repo], home: Path, notes: str = "", readi
                  "- Commit inside each repository you change, on the branch checked out there. Commit nothing",
                  "  in this folder: it belongs to the runner and is never published.",
                  "- Do not push. The runner pushes the commits Codex accepted and opens one merge request per",
-                 "  changed repository.", "", "## Repositories", ""]
+                 "  changed repository.", ""]
+        # Two of config/agent-notes.md's "Before you write code" rules: keep them in step. BLOCKED and UNVERIFIED HERE
+        # are words of Bulava's review prompt (engine/hooks/review-gate.sh, STEP 1 and 3): recheck on a new BULAVA_REF.
+        lines += ["## When you review a ticket's work", "",
+                  "- A step of the ticket's Definition of Done that needs the merged code or a person (a check on",
+                  "  Dev or Stage, a smoke test after deploy, a sign-off, a pipeline schedule) cannot be done",
+                  "  before the merge. It is no reason to answer BLOCKED and no open item: list it as",
+                  "  UNVERIFIED HERE and judge the work by what can be proven here.",
+                  "- A review item the ticket's people already answered is decided for every later round, also",
+                  "  when it is raised again: follow their answer (the report quotes their words under",
+                  "  `### Limitations`).", "", "## Repositories", ""]
     for r in sorted(repos, key=lambda r: r.relative_path):
         lines.append(f"- `{r.relative_path}`" + (f": {' '.join(r.description.split())}" if r.description else ""))
     if notes:
