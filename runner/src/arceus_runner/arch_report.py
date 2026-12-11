@@ -300,6 +300,9 @@ def run_body(view: dict, ledger: dict[int, dict], project: str, tz: ZoneInfo, fo
     if doubts:
         body.append('<div class="alert note"><p><strong>Not a clean result:</strong></p><ul>'
                     + "".join(f"<li>{e(x)}</li>" for x in doubts) + "</ul></div>")
+    asked = qa_report.questions_block(view)
+    if asked:
+        body.append(asked)
     led = view.get("ledger") or {}
     numbers = led.get("findings") or []
     new = set(led.get("new") or [])

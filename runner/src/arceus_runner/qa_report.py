@@ -443,6 +443,48 @@ def _finding(number: int, finding: dict) -> str:
     return "\n".join(parts)
 
 
+QUESTIONS_LEAD = ("Questions asked during the run. No one answers during a run: each was answered with "
+                  "\"carry on\" and is listed here for a person.")
+STOPPED_ON_QUESTION_LEAD = "The run stopped on a question no one could answer during it."
+QUESTION_ASKERS = {"review": "The closing review", "agent": "The agent"}
+
+
+def question_status(question: dict) -> str:
+    """Say where a question a run was asked stands.
+
+    Args:
+        question: One of the run's `questions`.
+
+    Returns:
+        Whether the run stopped on it, it was answered, or neither.
+    """
+    if question.get("stopped"):
+        return "the run stopped on it"
+    if question.get("answered"):
+        return "answered: carry on"
+    return "not answered"
+
+
+def questions_block(view: dict) -> str:
+    """Render the questions a run was asked, for every report page.
+
+    Args:
+        view: The run's view, with `questions` and `stopped_on_question` from its result.
+
+    Returns:
+        The block as HTML, or "" when the run was asked nothing.
+    """
+    questions = view.get("questions") or []
+    if not questions:
+        return ""
+    lead = STOPPED_ON_QUESTION_LEAD if view.get("stopped_on_question") else QUESTIONS_LEAD
+    items = []
+    for question in questions:
+        items.append(f"<li><strong>{e(QUESTION_ASKERS.get(question.get('by'), 'The agent'))}</strong> "
+                     f"({e(question_status(question))}):{rich(question.get('text') or '')}</li>")
+    return f'<div class="alert note"><p><strong>{e(lead)}</strong></p><ul>{"".join(items)}</ul></div>'
+
+
 def render_run(view: dict, project: str, tz: ZoneInfo) -> str:
     """One run's report as a page of its own (report.html in the run's folder)."""
     return _page(*run_body(view, project, tz))
@@ -494,6 +536,9 @@ def run_body(view: dict, project: str, tz: ZoneInfo) -> tuple[str, str]:
     if doubts:
         body.append('<div class="alert note"><p><strong>Not a clean result:</strong></p><ul>'
                     + "".join(f"<li>{e(x)}</li>" for x in doubts) + "</ul></div>")
+    asked = questions_block(view)
+    if asked:
+        body.append(asked)
     body.append(_board(view.get("tested") or [], findings))
     problems = [*(view.get("problems") or []), *(view.get("notes") or [])]
     if problems:

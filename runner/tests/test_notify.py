@@ -530,6 +530,37 @@ def test_a_test_run_whose_report_was_accepted_with_notes_for_a_person_is_told_so
     assert "accepted with objections only a person can settle" in told and "did not pass" not in told
 
 
+@pytest.mark.parametrize("kind,outcome", [("qa", "found"), ("arch", "found"), ("secops", "attention")])
+def test_a_run_that_was_asked_questions_says_so(b, kind, outcome):
+    """
+    Test that a run's closing notice says how many questions it was asked, each answered with "carry on".
+    """
+    b.notifier.cfg = b.cfg.model_copy(update={"secops": b.cfg.secops.model_copy(update={"slack": True})})
+    run = b.store.add_run(kind, "command", "ops", **({"scenario": 1} if kind == "qa" else {}))
+    b.store.update_run(run.id, state="done", outcome=outcome, result=json.dumps(
+        {"summary": "Done.", "findings": [], "verdicts": [{"verdict": "affected"}], "questions": [{"by": "review", "text": "A or B?", "answered": True,
+                                                             "stopped": False}]}))
+    b.events.emit(f"{kind}_published", task_id=run.id, run=run.n, outcome=outcome, findings=0, url="u")
+    [told] = b.flush()
+    assert 'Asked 1 question during the run, each answered with "carry on"' in told
+
+
+def test_a_run_that_stopped_on_a_question_says_so(b):
+    """
+    Test that a test run's closing notice says it stopped on a question no one could answer.
+    """
+    run = b.store.add_run("qa", "command", "ops", scenario=1)
+    b.store.update_run(run.id, state="done", outcome="partial", reason="the run stopped on a question",
+                       result=json.dumps({"summary": "Done.", "findings": [], "stopped_on_question": True,
+                                          "questions": [{"by": "agent", "text": "Which admin?", "answered": True,
+                                                         "stopped": True},
+                                                        {"by": "agent", "text": "Which one?", "answered": False,
+                                                         "stopped": True}]}))
+    b.events.emit("qa_published", task_id=run.id, run=run.n, outcome="partial", findings=0, url="u")
+    [told] = b.flush()
+    assert "Asked 2 questions no one could answer during the run, and stopped on the last" in told
+
+
 
 def test_an_architecture_review_is_told_with_what_is_new_fixed_and_what_codex_thinks(b):
     run = b.store.add_run("arch", "schedule", "schedule", slot="2026-10-25T03:00:00+02:00")

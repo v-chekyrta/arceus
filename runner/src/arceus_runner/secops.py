@@ -42,7 +42,7 @@ from arceus_runner.db import AgentRun, ReviewStore
 from arceus_runner.http import BadRequest, NotFound, ServiceError, ServicePaused, TransientError
 from arceus_runner.integrations import Advisory, AdvisoryRegister, Id, RepoAt
 from arceus_runner.qa import ENGINE_READS, PART_BYTES
-from arceus_runner.qa_report import _page, _took, _when, e, rich
+from arceus_runner.qa_report import _page, _took, _when, e, questions_block, rich
 from arceus_runner.texts import OUTSIDE_LEAD
 from arceus_runner.workspace_run import (
     INSTRUCTIONS,
@@ -271,6 +271,13 @@ class SecOpsAgent(WorkspaceRun):
     REPORT_CRITERIA = REPORT_CRITERIA
     REPORT_FILE = VERDICTS
     QUIET = ("none_open",)
+    REVIEW_QUESTION_ANSWER = (
+        "1. Keep the task as written\n\nA triage run has no one to decide this while it goes on. Keep the "
+        "instructions as they are, name the contradiction, quoting both sides, in the note or evidence of the "
+        "advisory it concerns (or in the summary if it concerns none), and finish.")
+    AGENT_QUESTION_ANSWER = (
+        "No one can answer during this triage. Write this question into the report (in the note or evidence of the "
+        "advisory it concerns, or in the summary), carry on with what you can still check, and finish.")
 
     def __init__(self, delivery, register: AdvisoryRegister | None = None):
         super().__init__(delivery, delivery.cfg.secops)
@@ -525,6 +532,8 @@ class SecOpsAgent(WorkspaceRun):
 
         why = ("secops.post is off: the verdicts stay in this report" if not snap.get("post") else
                "the run did not finish" if run.outcome not in COMPLETE else
+               "the run stopped on a question no one could answer during it, before its review ended"
+               if result.get("stopped_on_question") else
                CLOSING_WORDS[bool(result.get("engine_outside"))] if result.get("engine_disputed") else
                "the closing review read notes other than the ones the runner wrote (notes.md), so it may have judged "
                "by rules that are not the project's" if result.get("notes_changed") else
@@ -717,6 +726,9 @@ def run_body(view: dict, project: str, tz: ZoneInfo) -> tuple[str, str]:
         body.append('<div class="alert note"><p><strong>The report as a whole did not pass its closing review.'
                     f'</strong> These objections were not settled:</p><p class="objections">'
                     f'{rich(view["engine_review"])}</p></div>')
+    asked = questions_block(view)
+    if asked:
+        body.append(asked)
     body.append("<h2>Advisories</h2>")
     body += [_advisory(a) for a in advisories] or ['<p class="empty">None read from the register.</p>']
 

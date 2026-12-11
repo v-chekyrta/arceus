@@ -146,6 +146,24 @@ def report_line(r: dict) -> str:
     return f"Report{' (through the SSH tunnel)' if r.get('tunnel') else ''}: {r.get('url')}"
 
 
+def questions_line(result: dict) -> str:
+    """Say in a run's closing notice how many questions it was asked, and whether it stopped on one.
+
+    Args:
+        result: The run's result, with `questions` and `stopped_on_question`.
+
+    Returns:
+        One line, or "" when the run was asked nothing.
+    """
+    count = len(result.get("questions") or [])
+    if not count:
+        return ""
+    asked = f"{count} question{'s' if count != 1 else ''}"
+    if result.get("stopped_on_question"):
+        return f"❓ Asked {asked} no one could answer during the run, and stopped on the last: they are in the report."
+    return f"❓ Asked {asked} during the run, each answered with \"carry on\": they are in the report."
+
+
 def ago(seconds: float) -> str:
     minutes = max(0, int(seconds // 60))
     if minutes < 60:
@@ -361,6 +379,9 @@ class Notifier:
         if run.reason and run.outcome not in ("found", "passed", "partial"):
             # Why this is not a clean result, in the runner's words: the agent's summary may sound like one.
             lines.append(f"Why: {esc(clip(run.reason, 300))}")
+        asked = questions_line(result)
+        if asked:
+            lines.append(asked)
         lines.append(report_line(r))
         self.put(f"qa:{run.id}:published", "qa_published", TRANSITION, "\n".join(lines))
 
@@ -390,6 +411,9 @@ class Notifier:
             lines.append(esc(summary_text(result["summary"], 600)))
         if run.reason and run.outcome not in ("found", "clean", "partial", "unchanged"):
             lines.append(f"Why: {esc(clip(run.reason, 300))}")
+        asked = questions_line(result)
+        if asked:
+            lines.append(asked)
         lines.append(report_line(r))
         self.put(f"arch:{run.id}:published", "arch_published", TRANSITION, "\n".join(lines))
 
@@ -418,6 +442,9 @@ class Notifier:
                          + (f". Not sent: {esc(clip(sending['why'], 200))}" if sending.get("why") else "") + ".")
         if run.reason and run.outcome not in ("clear", "attention", "none_open"):
             lines.append(f"Why: {esc(clip(run.reason, 300))}")
+        asked = questions_line(result)
+        if asked:
+            lines.append(asked)
         lines.append(report_line(r))
         self.put(f"secops:{run.id}:published", "secops_published", TRANSITION, "\n".join(lines))
 
