@@ -200,6 +200,20 @@ class WorkspaceRun:
                     "reads {name} again, as `{link}`. Change nothing unless its objections ask for it, and then "
                     "correct {name}. Finish again with the outcome succeeded_research, its summary starting with "
                     "`{link}`.")
+    MAX_ANSWERS = 3  # questions answered in one run before the next one ends it (_answer_question)
+    CLEAN_OUTCOMES = ("passed", "clean", "clear")  # each kind's clean result, never given to a run ended on a question
+    GATE_QUESTION_LEADS = ("The review disputes a decision", "Рев'ю заперечує рішення")
+    NO_QUESTION_WORDS = "The agent stopped without a question in words."
+    # The engine's `blocked` reasons that are a question for a person (the agent's own block, the review's dispute);
+    # any other `blocked` is a run that did not finish, never answered (_is_question).
+    QUESTION_BLOCKS = (None, "", "needs-user", "spec_conflict")
+    # Each kind words these for its own report (qa.py, architect.py, secops.py).
+    REVIEW_QUESTION_ANSWER = (
+        "1. Keep the task as written\n\nNo one can decide this while the run goes on. Keep the instructions as they "
+        "are, note the contradiction in the report, quoting both sides, and finish.")
+    AGENT_QUESTION_ANSWER = (
+        "No one can answer during this run. Write this question into the report, carry on with what you can still "
+        "do, and finish.")
 
     def __init__(self, ctx: AgentContext, settings):
         self.d = ctx
@@ -823,6 +837,8 @@ class WorkspaceRun:
         run = self._note_progress(run)
         if self._review_pending(run):
             return
+        if not live and self._answer_question(run, show):
+            return
         if live:
             if state == "queued" or show.get("attempt_live"):
                 return
@@ -1008,12 +1024,17 @@ class WorkspaceRun:
         return parts.index(again) + 1 if again in parts else rv.get("part", 1)
 
     def _resume_text(self, run: AgentRun) -> str:
+        return self.RESUME + self._review_hint(run)
+
+    def _review_hint(self, run: AgentRun) -> str:
+        """What a message that sends the agent back to work adds while a later part, or a part read again, is under
+        review: the summary to finish with, so the review reads that part. Empty for the first part."""
         rv = self._review_state(run)
         k = self._reviewing(rv)
         if k == 1 and not rv.get("again"):
-            return self.RESUME
+            return ""
         link = self.review_link(run, k).relative_to(self._home(run)).as_posix()
-        return f"{self.RESUME} The reviewer is reading {self._part_file(k)}: finish with your summary starting with `{link}`."
+        return f" The reviewer is reading {self._part_file(k)}: finish with your summary starting with `{link}`."
 
     def _next_part(self, run: AgentRun, show: dict) -> bool:
         """After an attempt whose review settled its part: on to the next part, or, after the last, to a part that
@@ -1047,6 +1068,157 @@ class WorkspaceRun:
               "rechecked": rechecked}
         self._send_part(self._set_review_state(run, rv))
         return True
+
+    def _question_asked(self, show: dict) -> dict:
+        """Read the question an attempt ended on, as the report lists it.
+
+        Args:
+            show: The engine's task record, in state `needs_input` or `blocked`.
+
+        Returns:
+            Who asked (`review` for the closing review's `spec_conflict`, `agent` otherwise), the question's id (None
+            when it has none), and its words without the review gate's own first line, redacted and cut short.
+        """
+        question = show.get("question") or {}
+        asked_by = "review" if show.get("state_reason") == "spec_conflict" else "agent"
+        text = str(question.get("text") or "").strip()
+        if asked_by == "review" and text.startswith(self.GATE_QUESTION_LEADS):
+            text = text.partition("\n")[2].strip()
+        return {"by": asked_by, "id": question.get("id"),
+                "text": self.events.redact(clean_text(text, 4000)) or self.NO_QUESTION_WORDS}
+
+    def _is_question(self, show: dict) -> bool:
+        """Whether the attempt ended on a question: `needs_input`, or `blocked` for a reason a person settles."""
+        return show.get("state") == "needs_input" or (
+            show.get("state") == "blocked" and show.get("state_reason") in self.QUESTION_BLOCKS)
+
+    def _ends_on_question(self, show: dict | None, problem: str | None) -> bool:
+        """Whether a run settling now ends on a question (`stopped_on_question`), not on a problem of its own."""
+        return not problem and bool(show) and self._is_question(show)
+
+    @classmethod
+    def _find_question(cls, questions: list[dict], asked: dict) -> dict | None:
+        """Find a question among those the run was asked before.
+
+        Args:
+            questions: The questions the run was asked so far.
+            asked: A question as `_question_asked` gives it.
+
+        Returns:
+            The first question with the same engine id as `asked`, or the same words; None when it is a new one. A
+            stop without a question in words has no words to tell it by: it is the last one only while that one's
+            answer has not reached the engine (still to be sent, or refused), and a new one otherwise.
+        """
+        if asked["text"] == cls.NO_QUESTION_WORDS and asked["id"] is None:
+            last = questions[-1] if questions else None
+            if last and last["text"] == asked["text"] and last["id"] is None and not last.get("answered"):
+                return last
+            return None
+        for question in questions:
+            same_id = asked["id"] is not None and question["id"] == asked["id"]
+            if same_id or question["text"] == asked["text"]:
+                return question
+        return None
+
+    def _kept_questions(self, run: AgentRun) -> list[dict]:
+        """Read the questions the run was asked so far, from its snapshot.
+
+        Args:
+            run: The run.
+
+        Returns:
+            Each question with its number (`n`), whether its answer reached the engine (`answered`), and why the
+            engine refused it (`refused`), if it did.
+        """
+        return json.loads(run.snapshot or "{}").get("questions") or []
+
+    def _keep_questions(self, run: AgentRun, questions: list[dict]) -> AgentRun:
+        """Write the run's questions into its snapshot.
+
+        Args:
+            run: The run.
+            questions: Every question the run was asked, as `_kept_questions` reads them.
+
+        Returns:
+            The run as stored after the write.
+        """
+        snapshot = json.loads(run.snapshot or "{}")
+        return self.store.update_run(run.id, snapshot=json.dumps({**snapshot, "questions": questions}))
+
+    def _answer_question(self, run: AgentRun, show: dict) -> bool:
+        """Answer the question an attempt ended on, once, so the run goes on.
+
+        No one answers a question while a run of a report goes on (questions.py serves tickets only). The closing
+        review's question (`spec_conflict`, a contradiction in the scenario) is a result to report, and the agent's
+        own is something to note and carry on past: the review's is answered with the gate's first option and the
+        agent's with "carry on". Every question is kept for the report. The same question asked again after its
+        answer, a question past MAX_ANSWERS, or an answer the engine refuses is not answered: the run then ends with
+        what it reported (`_settled`, `stopped_on_question`). An answer the engine is busy for is sent again on the
+        next pass under the same message id.
+
+        Args:
+            run: The run, not live in the engine.
+            show: The engine's task record.
+
+        Returns:
+            True while the answer is under way (sent, or to be sent again); False when there is no question to answer
+            or the run is to end with it.
+        """
+        if not self._is_question(show) or run.stop_requested or self._overdue(run):
+            return False
+        asked = self._question_asked(show)
+        questions = self._kept_questions(run)
+        known = self._find_question(questions, asked)
+        if known is not None and (known.get("answered") or known.get("refused")):
+            return False
+        if known is None:
+            if sum(1 for question in questions if question.get("answered")) >= self.MAX_ANSWERS:
+                return False
+            known = {**asked, "n": len(questions) + 1, "answered": False}
+            questions = [*questions, known]
+            run = self._keep_questions(run, questions)
+        text = (self.REVIEW_QUESTION_ANSWER if asked["by"] == "review" else self.AGENT_QUESTION_ANSWER) \
+            + self._review_hint(run)
+        reply = self.d.engine.send(task_id=run.id, message_id=f"answer-{run.id}-{known['n']}", source="other",
+                                   author=run.requested_by, repo=Path(self.root(run)), text=text,
+                                   clearance=trusted(text), answers=asked["id"] or None,
+                                   extra_dirs=self._extra_dirs(run))
+        if not reply.accepted and reply.rc == 6:
+            return True
+        outcome = {"answered": True} if reply.accepted else {"refused": reply.why()}
+        self._keep_questions(run, [{**question, **outcome} if question["n"] == known["n"] else question
+                                   for question in questions])
+        if reply.accepted:
+            self.emit("question_answered", task_id=run.id, run=run.n, by=asked["by"])
+            return True
+        self.emit("question_refused", task_id=run.id, run=run.n, by=asked["by"], reason=reply.why())
+        return False
+
+    def _questions_found(self, run: AgentRun, show: dict | None, problem: str | None) -> dict:
+        """Collect what the report shows of the questions the run was asked.
+
+        Args:
+            run: The run, as it settles.
+            show: The engine's last task record, or None when it had none.
+            problem: Why the run ended early (stopped, out of time, ...), or None.
+
+        Returns:
+            `questions`, each with who asked, its words, whether its answer reached the engine (`answered`) and
+            whether the run ended on it (`stopped`); and `stopped_on_question` when the run ended on one. Empty when
+            the run was asked nothing.
+        """
+        questions = [{key: question.get(key) for key in ("by", "id", "text")}
+                     | {"answered": bool(question.get("answered")), "stopped": False}
+                     for question in self._kept_questions(run)]
+        if not self._ends_on_question(show, problem):
+            return {"questions": questions} if questions else {}
+        asked = self._question_asked(show)
+        known = self._find_question(questions, asked)
+        if known is None:
+            questions.append({**asked, "answered": False, "stopped": True})
+        else:
+            known["stopped"] = True
+        return {"questions": questions, "stopped_on_question": True}
 
     def _review_pending(self, run: AgentRun) -> bool:
         """A part's message counted but not known to be sent: send it again (the engine takes it once)."""
@@ -1084,17 +1256,22 @@ class WorkspaceRun:
 
     def _review_notes(self, run: AgentRun, show: dict | None, problem: str | None) -> dict:
         """What the closing review left on the report as a whole: the objections on every part, and the parts it never
-        read or that changed after it did. A report in one part keeps the engine's words as they are."""
+        read or that changed after it did. A report in one part keeps the engine's words as they are, or, when the run
+        ended on a question before its review did, says that it was not reviewed."""
+        mine = self._engine_notes(show) if show and not problem else {}
+        unread = mine
+        if not mine and self._ends_on_question(show, problem):
+            name = self._part_file(1) if self.REPORT_FILE else "The report"
+            unread = {"engine_disputed": True, "engine_review": f"{name} was not reviewed before the run ended"}
         if not self.REPORT_FILE:
-            return self._engine_notes(show) if show and not problem else {}
+            return unread
         rv = self._review_state(run)
         k = rv.get("part", 1)
         again = rv.get("again")
         now = self._parts(run)
         parts = rv.get("parts") or now
-        mine = self._engine_notes(show) if show and not problem else {}
         if len(parts) <= 1 and len(now) <= 1:
-            return mine
+            return unread
         if rv.get("refused") or not rv.get("sent", True):
             mine = {}  # the engine's record is of the attempt before, whose objections are kept already
         # The part under review counts as read only when its attempt ended as a review ends.
@@ -1134,15 +1311,16 @@ class WorkspaceRun:
             found, problems = self._read(run)
             # Before the outcome: a kind may judge a run whose report was disputed differently (qa.outcome_of).
             found = {**found, **self._review_notes(run, show, problem)}
+        found = {**found, **self._questions_found(run, show, problem)}
         fatal = [problem] if problem else []
-        if show and not problem:
-            if show.get("state") in ("needs_input", "blocked"):
-                fatal.append("the agent stopped to ask instead of finishing")
-            elif not self._finished(show):
-                fatal.append(f"the run did not finish as it should ({show.get('state')}"
-                             + (f", {show['state_reason']}" if show.get("state_reason") else "") + ")")
+        if show and not problem and not found.get("stopped_on_question") and not self._finished(show):
+            fatal.append(f"the run did not finish as it should ({show.get('state')}"
+                         + (f", {show['state_reason']}" if show.get("state_reason") else "") + ")")
         stopped = problem == self.stopped
         outcome, doubts = self._outcome(run, found, problems, [] if stopped else fatal, stopped)
+        if found.get("stopped_on_question"):
+            outcome = "partial" if outcome in self.CLEAN_OUTCOMES else outcome
+            doubts = ["the run stopped on a question no one could answer during it", *doubts]
         result = {**found, "problems": problems,
                   "fatal": fatal, "doubts": doubts, "engine": (show or {}).get("state"),
                   "settled_at": self.d.now().isoformat()}
@@ -1258,7 +1436,7 @@ class WorkspaceRun:
                 "instructions": snap.get("instructions"),
                 "repos": [{"repo": r["repo"], "default": r["default"], "sha": r["sha"], "switch": r["switch"]}
                           for r in snap.get("repos") or []],
-                **{k: result.get(k) for k in ("problems", "fatal", "doubts")}}
+                **{k: result.get(k) for k in ("problems", "fatal", "doubts", "questions", "stopped_on_question")}}
 
     def write_index(self) -> None:
         """The list as a file beside the runs, for a copy of the folder; the server builds it fresh on every visit."""

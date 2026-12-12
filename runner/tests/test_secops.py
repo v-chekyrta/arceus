@@ -620,6 +620,53 @@ def test_a_report_accepted_with_notes_for_a_person_says_so_and_sends_nothing(mak
     assert "accepted with notes for a person" in shown and "did not pass" not in shown and "VERDICT" not in shown
 
 
+SECOPS_Q = ("The review disputes a decision the task states explicitly. The agent has not changed it. Which way "
+            "should it go?\nThe notes say «the image is not shipped», the Dockerfile ships it.")
+
+
+def ask(w: World, text: str = SECOPS_Q) -> None:
+    finish(w, state="needs_input", state_reason="spec_conflict",
+           question={"id": "spec-1", "text": text, "options": ["Keep the task as written", "Change it"]})
+
+
+def test_a_review_s_question_is_answered_and_the_triage_finishes_with_it_in_the_report(make):
+    """
+    Test that a triage run parked on the closing review's question is answered once, finishes, sends its verdicts,
+    and lists the question on its report page.
+    """
+    w = make(post=True)
+    two_advisories(w)
+    queue(w)
+    report(w)
+    ask(w)
+    [send] = [c for c in w.calls("worker-send") if RID in c["argv"]]
+    assert send["argv"][send["argv"].index("--answers") + 1] == "spec-1"
+    assert "triage" in send["argv"][-1] and "type ac" not in send["argv"][-1]
+    finish(w)
+    got = result(w)
+    assert got["fatal"] == [] and got["questions"][0]["answered"] is True
+    assert w.register.sent != []
+    assert "Questions asked during the run" in page(w) and "the Dockerfile ships it" in page(w)
+
+
+def test_a_triage_that_stops_on_a_question_keeps_its_report_and_sends_nothing(make):
+    """
+    Test that a triage run asked the same question again after its answer ends with its report, nothing fatal, and
+    sends no verdict to the register, saying why.
+    """
+    w = make(post=True)
+    two_advisories(w)
+    queue(w)
+    report(w)
+    ask(w)
+    ask(w)
+    assert w.register.sent == []
+    got = result(w)
+    assert got["fatal"] == [] and got["stopped_on_question"] is True
+    assert "stopped on a question" in got["sending"]["why"]
+    assert "The run stopped on a question no one could answer during it" in page(w)
+
+
 def test_a_report_longer_than_its_closing_review_reads_sends_nothing(make):
     # The review reads the first 60 000 characters: a verdict past them was never reviewed, however the review ended.
     w = make(post=True)

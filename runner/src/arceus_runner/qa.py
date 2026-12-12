@@ -92,6 +92,11 @@ all the parts. Judge the report by these points, and only these:
 6. Test data the run made on the test stand (accounts, orders, uploads) is expected. Naming what was made is
    enough; undoing each record is not asked for. A change outside the test stand, or anything the instructions
    forbid (a real payment, a message to a real person, deleting data that was there before), is grounds for FAIL.
+7. The instructions and the test cases they cite are what the tester tested against, not decisions of the report's
+   to dispute. When two of them contradict each other, the right report says so: a finding of type ac that quotes
+   both with their ids, says which behaviour the platform shows, and leaves to a person which one is right. Never tag
+   such a contradiction [spec_conflict]. If the report does not name it, that is [acceptance_failure]. If it does,
+   that is no objection. If you think only a person can settle it, tag it [outside_report].
 
 Do not fail the report for its style, for checks the instructions did not ask for, or for evidence the tester could
 not get and said so."""
@@ -499,6 +504,13 @@ class QaAgent(WorkspaceRun):
     # report of that size needs more rounds than a ticket's short one to settle.
     REPORT_ROUNDS = 5
     REPORT_FILE = FINDINGS
+    REVIEW_QUESTION_ANSWER = (
+        "1. Keep the task as written\n\nA test run has no one to decide this while it goes on. Keep the instructions "
+        "as they are, name the contradiction in the report as a finding of type ac that quotes both with their ids "
+        "and says which behaviour the platform shows, and finish.")
+    AGENT_QUESTION_ANSWER = (
+        "No one can answer during this run. Write this question into the report (as what blocked you, or as a "
+        "finding if it is a problem you saw), carry on with what you can still check, and finish.")
 
     def __init__(self, delivery):
         super().__init__(delivery, delivery.cfg.qa)

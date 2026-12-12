@@ -369,6 +369,9 @@ def test_a_run_is_sent_with_its_own_review_of_the_report_kept_outside_the_worksp
     # The flags come before the folder and the text, which stay the last two arguments.
     assert argv[-2] == str(w.cfg.paths.workspace) and "## The closing review" in argv[-1]
     assert REPORT_CRITERIA in argv[-1] and "up to 5 rounds" in argv[-1]
+    # A contradiction in the scenario is a finding, never a question for a task author the run does not have.
+    point = REPORT_CRITERIA[REPORT_CRITERIA.index("7. "):]
+    assert "[spec_conflict]" in point and "[outside_report]" in point and "[acceptance_failure]" in point
 
 
 def test_the_engine_review_reads_the_findings_through_a_link_in_artifacts_and_it_goes_with_the_run(w):
@@ -464,6 +467,260 @@ def test_a_report_accepted_with_notes_that_shows_no_testing_stays_unfinished(w):
     accepted_with_notes(w)
     run = w.store.run(RID)
     assert run.outcome == "unfinished" and "names no check that was done" in run.reason
+
+
+# A question stops no run of a report: no one is there to answer it while the run goes on. The runner answers it once
+# so the run carries on, and the report lists it for a person (WorkspaceRun._answer).
+
+SPEC_Q = ("The review disputes a decision the task states explicitly. The agent has not changed it. Which way should "
+          "it go?\nMOV-2230 says «a declined expert cannot be assigned», MOV-4453 says «the admin can assign them "
+          "manually». REACH: ordinary")
+SPEC_OPTIONS = ["Keep the task as written", "Change it as the review suggests"]
+
+
+def parked(w: World, text: str | None = SPEC_Q, review: bool = True, qid: str | None = "spec-1",
+           state: str = "needs_input") -> None:
+    """The engine's record of an attempt that ended on a question: the closing review's (`spec_conflict`, Bulava's
+    own words before the reviewer's line) or the agent's own."""
+    question = {"id": qid, "text": text, "options": SPEC_OPTIONS if review else []} if text is not None else None
+    finish(w, state=state, state_reason="spec_conflict" if review else None, question=question)
+
+
+def test_a_review_s_question_about_the_scenario_is_answered_and_the_run_finishes_with_it_in_the_report(w):
+    """
+    Test that a closing review's spec_conflict question is answered with the gate's first option, the run carries on
+    and finishes with its findings, and the report lists the question for a person.
+    """
+    queue(w)
+    report(w, findings=WHOLE)
+    parked(w)
+    [send] = sends(w)
+    argv = send["argv"]
+    assert argv[argv.index("--answers") + 1] == "spec-1"
+    assert argv[-1].startswith("1. Keep the task as written") and "finding" in argv[-1]
+    assert w.store.run(RID).state == "running"
+    [answered] = w.events_named("qa_question_answered")
+    assert answered["by"] == "review"
+    finish(w)
+    run = w.store.run(RID)
+    assert (run.state, run.outcome, run.reason) == ("done", "found", None)
+    result = json.loads(run.result)
+    assert result["fatal"] == [] and not result.get("stopped_on_question")
+    [q] = result["questions"]
+    assert (q["by"], q["answered"], q["stopped"]) == ("review", True, False)
+    assert q["text"].startswith("MOV-2230") and "The review disputes" not in q["text"]
+    page = (w.cfg.qa.reports / "1" / "report.html").read_text()
+    assert "Questions asked during the run" in page and "MOV-2230" in page
+    assert "stopped to ask" not in page and "did not finish as it should" not in page
+
+
+@pytest.mark.parametrize("state", ["needs_input", "blocked"])
+def test_the_agent_s_own_question_is_answered_once_and_the_run_carries_on(w, state):
+    """
+    Test that a question the agent asks itself (needs_input or blocked) is answered once with "carry on", the run
+    finishes with its findings, and the report lists the question.
+    """
+    queue(w)
+    report(w, findings=WHOLE)
+    parked(w, text="Which admin account should I use?", review=False, qid="q-7", state=state)
+    [send] = sends(w)
+    argv = send["argv"]
+    assert argv[argv.index("--answers") + 1] == "q-7"
+    assert "No one can answer during this run" in argv[-1]
+    finish(w)
+    run = w.store.run(RID)
+    assert (run.state, run.outcome) == ("done", "found")
+    [q] = json.loads(run.result)["questions"]
+    assert (q["by"], q["text"], q["answered"]) == ("agent", "Which admin account should I use?", True)
+
+
+def test_a_stop_without_a_question_in_words_is_answered_without_naming_one(w):
+    """
+    Test that a stop with no question in words is answered as a plain follow-up (no --answers) and listed with a
+    fixed text.
+    """
+    queue(w)
+    report(w, findings=WHOLE)
+    parked(w, text=None, review=False, state="blocked")
+    [send] = sends(w)
+    assert "--answers" not in send["argv"]
+    finish(w)
+    [q] = json.loads(w.store.run(RID).result)["questions"]
+    assert q["text"] == "The agent stopped without a question in words." and q["answered"] is True
+
+
+def test_the_same_question_again_after_its_answer_ends_the_run_with_its_report_and_never_as_a_pass(w):
+    """
+    Test that the same question asked again after its answer is not answered twice: the run settles with its report,
+    nothing fatal, the question marked as the one it stopped on, and an outcome that is never "passed".
+    """
+    queue(w)
+    report(w, findings=[], tested=[{"what": "Sign-in as the customer", "result": "ok"}])
+    parked(w)
+    parked(w)
+    assert len(sends(w)) == 1
+    run = w.store.run(RID)
+    assert run.state == "done" and run.outcome == "partial"
+    assert "stopped on a question no one could answer" in run.reason
+    result = json.loads(run.result)
+    assert result["fatal"] == [] and result["stopped_on_question"] is True
+    [q] = result["questions"]
+    assert (q["answered"], q["stopped"]) == (True, True)
+    page = (w.cfg.qa.reports / "1" / "report.html").read_text()
+    assert "The run stopped on a question no one could answer during it" in page and "MOV-2230" in page
+    assert "stopped to ask" not in page and "did not finish as it should" not in page
+
+
+def test_a_question_past_the_answers_a_run_gets_ends_it_with_its_report(w):
+    """
+    Test that a question past MAX_ANSWERS is not answered: the run settles with its report and lists every question,
+    the last one unanswered.
+    """
+    from arceus_runner.workspace_run import WorkspaceRun
+    queue(w)
+    report(w, findings=WHOLE)
+    for n in range(WorkspaceRun.MAX_ANSWERS):
+        parked(w, text=f"Question {n}?", review=False, qid=f"q-{n}")
+    assert len(sends(w)) == WorkspaceRun.MAX_ANSWERS
+    parked(w, text="One more?", review=False, qid="q-last")
+    assert len(sends(w)) == WorkspaceRun.MAX_ANSWERS
+    run = w.store.run(RID)
+    assert (run.state, run.outcome) == ("done", "found")
+    result = json.loads(run.result)
+    assert result["fatal"] == [] and result["stopped_on_question"] is True
+    assert [q["answered"] for q in result["questions"]] == [True] * WorkspaceRun.MAX_ANSWERS + [False]
+    assert result["questions"][-1]["stopped"] is True
+
+
+def test_an_answer_the_engine_refuses_ends_the_run_with_its_report(w):
+    """
+    Test that an answer the engine refuses ends the run with its report, nothing fatal, and the question listed as
+    unanswered.
+    """
+    queue(w)
+    report(w, findings=WHOLE)
+    w.set_engine(lambda s: s["next_rc"].update({"worker-send": 3}))
+    parked(w)
+    [refused] = w.events_named("qa_question_refused")
+    assert refused["by"] == "review"
+    run = w.store.run(RID)
+    assert (run.state, run.outcome) == ("done", "found")
+    result = json.loads(run.result)
+    assert result["fatal"] == [] and result["stopped_on_question"] is True
+    [q] = result["questions"]
+    assert (q["answered"], q["stopped"]) == (False, True)
+
+
+def test_an_answer_the_engine_is_too_busy_for_is_sent_again(w):
+    """
+    Test that an answer the engine is too busy for is sent again on the next tick under the same message id.
+    """
+    queue(w)
+    report(w, findings=WHOLE)
+    w.set_engine(lambda s: s["next_rc"].update({"worker-send": 6}))
+    parked(w)
+    assert w.store.run(RID).state == "running" and not w.events_named("qa_question_answered")
+    w.tick()
+    assert len(w.events_named("qa_question_answered")) == 1
+    ids = {c["argv"][c["argv"].index("--message-id") + 1] for c in sends(w)}
+    assert ids == {f"answer-{RID}-1"}
+
+
+def test_a_report_in_parts_parked_on_a_question_is_answered_and_its_next_part_reviewed(w):
+    """
+    Test that a report in parts parked on a question is answered, then goes on to review its next part, and ends with
+    no part left unreviewed.
+    """
+    queue(w)
+    report_in_parts(w)
+    parked(w)
+    assert "--answers" in sends(w)[0]["argv"]
+    passed(w)
+    assert "findings-2" in sends(w)[-1]["argv"][-1] and w.store.run(RID).state == "running"
+    passed(w)
+    run = w.store.run(RID)
+    assert (run.state, run.outcome) == ("done", "found")
+    result = json.loads(run.result)
+    assert "was not reviewed" not in (result.get("engine_review") or "")
+    assert result["questions"][0]["answered"] is True
+
+
+def test_a_report_in_parts_that_stops_on_a_question_lists_the_parts_not_reviewed(w):
+    """
+    Test that a report in parts that stops on a question keeps its findings and lists the parts never reviewed.
+    """
+    queue(w)
+    report_in_parts(w)
+    parked(w)
+    parked(w)
+    run = w.store.run(RID)
+    assert run.state == "done" and run.outcome == "found"
+    result = json.loads(run.result)
+    assert result["fatal"] == [] and result["stopped_on_question"] is True
+    assert "findings-2.json was not reviewed" in result["engine_review"]
+
+
+def test_an_answer_during_a_later_part_s_review_names_the_part_to_finish_with(w):
+    """
+    Test that a question asked while the second part of a report is under review is answered with the summary to
+    finish with, so the review reads that part and not the first.
+    """
+    queue(w)
+    report_in_parts(w)
+    passed(w)
+    parked(w)
+    answer = sends(w)[-1]["argv"][-1]
+    assert answer.startswith("1. Keep the task as written") and "findings-2" in answer
+
+
+def test_a_one_part_report_that_stops_on_a_question_says_it_was_not_reviewed(w):
+    """
+    Test that a report in one part whose run stops on a question says that it was not reviewed before the run ended,
+    and names the question as the reason.
+    """
+    queue(w)
+    report(w, findings=WHOLE)
+    parked(w)
+    parked(w)
+    run = w.store.run(RID)
+    assert (run.state, run.outcome) == ("done", "found")
+    assert run.reason == "the run stopped on a question no one could answer during it"
+    result = json.loads(run.result)
+    assert result["engine_disputed"] is True
+    assert result["engine_review"] == "findings.json was not reviewed before the run ended"
+
+
+def test_each_stop_without_a_question_in_words_gets_its_own_answer(w):
+    """
+    Test that two stops without a question in words are two questions, each answered, and the run finishes.
+    """
+    queue(w)
+    report(w, findings=WHOLE)
+    parked(w, text=None, review=False, state="blocked")
+    parked(w, text=None, review=False, state="blocked")
+    assert len(sends(w)) == 2
+    finish(w)
+    run = w.store.run(RID)
+    assert (run.state, run.outcome) == ("done", "found")
+    result = json.loads(run.result)
+    assert [q["answered"] for q in result["questions"]] == [True, True]
+    assert not result.get("stopped_on_question")
+
+
+def test_a_blocked_run_for_a_reason_that_is_no_question_is_not_answered_and_did_not_finish(w):
+    """
+    Test that a run the engine marks blocked for a reason that is not a question is not answered, and settles as a
+    run that did not finish, not as one that stopped on a question.
+    """
+    queue(w)
+    report(w, findings=WHOLE)
+    finish(w, state="blocked", state_reason="stalled", question=None)
+    assert sends(w) == []
+    run = w.store.run(RID)
+    assert run.state == "done" and run.outcome == "unfinished"
+    result = json.loads(run.result)
+    assert result["fatal"] == ["the run did not finish as it should (blocked, stalled)"]
+    assert not result.get("stopped_on_question") and "questions" not in result
 
 
 @pytest.mark.parametrize("receipt", [

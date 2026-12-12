@@ -456,6 +456,56 @@ def test_needs_user_for_any_other_reason_is_still_an_unfinished_run(w, codex):
     assert w.store.findings() == [] and codex.calls == [] and "engine_review" not in result(w)
 
 
+ARCH_Q = ("The review disputes a decision the task states explicitly. The agent has not changed it. Which way should "
+          "it go?\nAGENTS.md says «every call goes through http/client.py», ADR-7 says «billing keeps its own retry».")
+
+
+def ask(w: World, text: str = ARCH_Q) -> None:
+    ended(w, RID, "needs_input", state_reason="spec_conflict",
+          question={"id": "spec-1", "text": text, "options": ["Keep the task as written", "Change it"]})
+
+
+def test_a_review_s_question_is_answered_and_the_review_finishes_with_it_in_the_report(w, codex):
+    """
+    Test that an architecture review parked on the closing review's question is answered once, finishes with its
+    findings, and lists the question on its report page.
+    """
+    push(w, "acme-platform", {"billing/pay.py": CODE})
+    queue(w)
+    report(w)
+    ask(w)
+    [send] = [c for c in w.calls("worker-send") if RID in c["argv"]]
+    assert send["argv"][send["argv"].index("--answers") + 1] == "spec-1"
+    assert "architecture review" in send["argv"][-1] and "type ac" not in send["argv"][-1]
+    codex.answer([{"finding": 1, "verdict": "confirmed", "reason": "As written."}])
+    ended(w, RID)
+    run = w.store.run(RID)
+    assert (run.state, run.outcome) == ("done", "found")
+    r = result(w)
+    assert r["fatal"] == [] and r["questions"][0]["text"].startswith("AGENTS.md says")
+    page = (w.cfg.architect.reports / "1" / "report.html").read_text()
+    assert "Questions asked during the run" in page and "ADR-7" in page and "did not finish as it should" not in page
+
+
+def test_a_review_that_stops_on_a_question_keeps_its_report_and_is_never_clean(w, codex):
+    """
+    Test that an architecture review asked the same question again after its answer ends with its report, nothing
+    fatal, and a partial outcome instead of a clean one.
+    """
+    push(w, "acme-platform", {"billing/pay.py": CODE})
+    queue(w)
+    report(w, findings=[])
+    ask(w)
+    ask(w)
+    run = w.store.run(RID)
+    assert (run.state, run.outcome) == ("done", "partial")
+    assert "stopped on a question no one could answer" in run.reason
+    r = result(w)
+    assert r["fatal"] == [] and r["stopped_on_question"] is True
+    page = (w.cfg.architect.reports / "1" / "report.html").read_text()
+    assert "The run stopped on a question no one could answer during it" in page
+
+
 def test_codex_unavailable_is_said_never_taken_for_agreement(w, codex):
     push(w, "acme-platform", {"billing/pay.py": CODE})
     queue(w)

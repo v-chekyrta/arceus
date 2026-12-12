@@ -224,6 +224,13 @@ class ArchitectAgent(WorkspaceRun):
     NOUN = "the architecture review"
     RESUME = RESUME
     QUIET = ("unchanged",)
+    REVIEW_QUESTION_ANSWER = (
+        "1. Keep the task as written\n\nAn architecture review has no one to decide this while it goes on. Keep the "
+        "instructions as they are. If the contradiction is a problem in the code, report it as a finding that quotes "
+        "both sides; otherwise name it, quoting both, in the summary. Then finish.")
+    AGENT_QUESTION_ANSWER = (
+        "No one can answer during this review. Write this question into the report (as a finding if it is a problem "
+        "in the code, otherwise in the summary), carry on with what you can still review, and finish.")
 
     def __init__(self, delivery):
         super().__init__(delivery, delivery.cfg.architect)
@@ -592,7 +599,8 @@ def run_view(run: AgentRun, host, finished: str | None = None) -> dict:
             "since_run": snap.get("since_run"),
             **{k: result.get(k) for k in ("summary", "reviewed", "skipped", "previous", "findings", "problems",
                                           "fatal", "doubts", "second_opinion", "ledger", "engine_disputed",
-                                          "engine_outside", "engine_review")}}
+                                          "engine_outside", "engine_review", "questions",
+                                          "stopped_on_question")}}
 
 
 def index_rows(store: ReviewStore) -> list[dict]:
