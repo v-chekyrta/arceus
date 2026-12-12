@@ -611,6 +611,9 @@ CODE_HOST = CodeHostType(config=GitLabConfig, build=_build)
 
 
 def _thread_notes(disc: dict, mr_url: str) -> list[Note]:
+    """The notes of one discussion. GitLab says of each whether it is `resolvable`: a diff note and a note of a thread
+    are, a plain comment (an `individual_note` discussion) and the host's own note are not; `resolved` comes only
+    with a resolvable one."""
     out = []
     for n in disc.get("notes") or []:
         pos = n.get("position") or {}
@@ -618,5 +621,6 @@ def _thread_notes(disc: dict, mr_url: str) -> list[Note]:
             id=n["id"], discussion_id=disc["id"], author=(n.get("author") or {}).get("username") or "",
             body=n.get("body") or "", system=bool(n.get("system")), created_at=n.get("created_at") or "",
             path=pos.get("new_path") or pos.get("old_path"), line=pos.get("new_line") or pos.get("old_line"),
-            url=f"{mr_url}#note_{n['id']}", commit=pos.get("head_sha"), resolved=bool(n.get("resolved"))))
+            url=f"{mr_url}#note_{n['id']}", commit=pos.get("head_sha"), resolved=bool(n.get("resolved")),
+            resolvable=bool(n.get("resolvable"))))
     return out

@@ -1336,14 +1336,38 @@ class ReviewAgent(ReviewTexts, MergeWatch):
                     "stale": late.startswith("it has new commits")}))
                 self.events.emit("review_approval_revoked", task_id=task.task_id, review=row.id, url=mr["url"],
                                  reason=late)
-        marker = f"<!-- arceus:{row.id}:{mr['label']} -->"
         if not act:
             self.store.action_intent(note, task.task_id, "review-note")
-        signer = {self.host.reviewer, self.cfg.code_host.bot_user}  # the bot posts it when the approver cannot
-        if not any(marker in n.body and n.author in signer
-                   for n in self.host.notes(mr["project_id"], mr["iid"], mr["url"])):
-            self.host.note_review(mr["project_id"], mr["iid"], f"{self._mr_text(row, task, mr)}\n\n{marker}")
+        if self._note_of(row, mr, self.host.notes(mr["project_id"], mr["iid"], mr["url"])) is None:
+            self.host.note_review(mr["project_id"], mr["iid"],
+                                  f"{self._mr_text(row, task, mr)}\n\n{self._note_marker(row, mr)}")
         self.store.action_done(note)
+
+    @staticmethod
+    def _note_marker(row: ReviewRequest, mr: dict) -> str:
+        return f"<!-- arceus:{row.id}:{mr['label']} -->"
+
+    def _note_of(self, row: ReviewRequest, mr: dict, notes: list[Note]) -> Note | None:
+        """The review's note on this merge request among its `notes`: by its marker, signed by the approver or by the
+        bot, which posts it when the approver cannot."""
+        signer, marker = {self.host.reviewer, self.cfg.code_host.bot_user}, self._note_marker(row, mr)
+        return next((n for n in notes if n.author in signer and marker in n.body), None)
+
+    def suggestions_left(self, task: Task, project_id, iid, notes: list[Note]) -> tuple[str, int] | None:
+        """The suggestions (not blocking) the newest finished review of this merge request left in its note there:
+        the link to the note and how many, for the ticket's comment when the task's merge requests are merged
+        (review.py); what they say stays on the merge request. From the review's stored result and the merge
+        request's `notes`, which the caller has read. None when no review judged it, when its last review made no
+        suggestion or showed none (people changed what they asked for while it ran), or when its note is not there
+        (the review was switched off before it posted, or someone deleted the note)."""
+        row, mr = self._last_judged(task, project_id, iid)
+        if row is None:
+            return None
+        count = len(self._suggestions(mr))
+        if not count:
+            return None
+        note = self._note_of(row, mr, notes)
+        return (note.url, count) if note else None
 
     def _approval_blocked(self, row: ReviewRequest, task: Task, mr: dict) -> str:
         """Why an MR decided ready may not be approved now, or "" when it still may."""

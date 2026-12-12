@@ -317,15 +317,26 @@ class FakeGitLab:
         return next(m for m in self.mrs if m["iid"] == iid)
 
     def note(self, iid: int, author: str, body: str, discussion: str | None = None, path=None, line=None,
-             system: bool = False, commit: str | None = None, created_at: str = "2026-10-20T07:00:00Z") -> str:
-        """A note on MR iid, in a new discussion or as a reply in an existing one."""
+             system: bool = False, commit: str | None = None, created_at: str = "2026-10-20T07:00:00Z",
+             resolvable: bool | None = None) -> str:
+        """A note on MR iid, in a new discussion or as a reply in an existing one.
+
+        `resolvable` is GitLab's unless given: a comment on the diff can be resolved, a plain comment cannot, and a
+        reply makes a thread of a plain comment, every note of it resolvable then (GitLab converts it, the bot's
+        replies through the API too); the host's own note never is."""
         self._note += 1
-        n = {"id": self._note, "body": body, "system": system, "author": {"username": author},
-             "created_at": created_at,
-             "position": {"new_path": path, "new_line": line, "head_sha": commit} if path else None}
         threads = self.discussions.setdefault(iid, [])
-        if discussion:
-            next(d for d in threads if d["id"] == discussion)["notes"].append(n)
+        thread = next(d for d in threads if d["id"] == discussion) if discussion else None
+        if resolvable is None:
+            resolvable = not system and (thread is not None or path is not None)
+            if thread and resolvable:
+                for x in thread["notes"]:
+                    x["resolvable"] = not x["system"]
+        n = {"id": self._note, "body": body, "system": system, "author": {"username": author},
+             "created_at": created_at, "resolvable": resolvable,
+             "position": {"new_path": path, "new_line": line, "head_sha": commit} if path else None}
+        if thread:
+            thread["notes"].append(n)
             return discussion
         threads.append({"id": f"d{self._note}", "notes": [n]})
         return f"d{self._note}"

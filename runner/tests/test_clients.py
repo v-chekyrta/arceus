@@ -62,6 +62,26 @@ def test_text_from_youtrack_and_gitlab_comes_in_as_utf8_can_hold_it(cfg, secrets
         "Done, and a person's word \ufffd", "@acme-agent-bot Rename it \ufffd")
 
 
+def test_gitlab_says_which_notes_are_in_a_thread_people_can_resolve(cfg, secrets):
+    """A comment on the diff and a thread started without one can be resolved, a plain comment ("LGTM") cannot; a
+    note GitLab says nothing about counts as one that cannot, so it is never taken for a thread left open."""
+    host = FakeGitLab()
+    gitlab = GitLabReview(gitlab_client(cfg.code_host, secrets.code_host, cfg.http, transport=httpx.MockTransport(host)))
+    mr = gitlab.create_mr(100, source_branch="agent/ACME-1-login", target_branch="main", title="ACME-1: Login",
+                          description="Done", label="agent")
+    diff = host.note(mr.iid, "reviewer", "Rename it", path="app/login.py", line=12)
+    host.note(mr.iid, "reviewer", "Should we log it?", resolvable=True)
+    host.note(mr.iid, "reviewer", "LGTM")
+    host.note(mr.iid, "reviewer", "From a GitLab that does not say")
+    discussions = host.discussions[mr.iid]
+    discussions[0]["notes"][0]["resolved"] = True
+    del discussions[3]["notes"][0]["resolvable"]
+    assert [(n.body, n.resolvable, n.resolved) for n in gitlab.notes(100, mr.iid, mr.url)] == [
+        ("Rename it", True, True), ("Should we log it?", True, False), ("LGTM", False, False),
+        ("From a GitLab that does not say", False, False)]
+    assert [(n.resolvable, n.resolved) for n in gitlab.thread(100, mr.iid, mr.url, diff)] == [(True, True)]
+
+
 def test_query_value_refuses_braces():
     assert query_value("In Progress") == "{In Progress}"
     try:

@@ -10,8 +10,11 @@ from pathlib import Path
 
 import pytest
 
+from arceus_runner.config import Secrets
 from arceus_runner.http import ServiceError
+from arceus_runner.times import utc_text
 
+from .conftest import GL_TOKEN, YT_TOKEN
 from .harness import git, NOW, take, World
 
 DEBOUNCE = timedelta(minutes=6)
@@ -2598,3 +2601,323 @@ def test_a_mention_in_an_ignored_accounts_thread_goes_with_the_finding_as_its_co
     [send] = sends(w)
     assert f"- {SCANNER}: {FINDING}" in send["argv"][-1]
     assert "- NEW, to you: reviewer: @acme-agent-bot Please fix this one" in send["argv"][-1]
+
+
+# -- threads people left open on merged merge requests (left_open) ----------------------------------------------------
+
+def all_merged(w: World) -> list:
+    """Every MR of ACME-1 merged and the task done: its MRs as the store has them."""
+    for mr in w.gl.mrs:
+        mr["state"] = "merged"
+    w.tick()
+    assert w.store.task("ACME-1").state == "done"
+    return w.store.task_mrs("ACME-1")
+
+
+def test_a_resolved_thread_and_a_plain_comment_are_not_left_open(w):
+    """GitLab cannot resolve a plain comment ("LGTM"): it is never resolved, and not a thread left open. A reply makes
+    a thread of it, which is."""
+    published(w)
+    done = w.gl.note(1, "reviewer", "Typo in the docstring", path="app/login.py", line=3)
+    next(x for x in w.gl.discussions[1] if x["id"] == done)["notes"][0]["resolved"] = True
+    w.gl.note(1, "reviewer", "LGTM")
+    asked = w.gl.note(1, "reviewer", "Why not keep the old name?")
+    w.gl.note(1, "j.doe", "It clashes with the new API", discussion=asked)
+    w.gl.note(1, "ci-bot", "added 1 commit", system=True)
+    mrs = all_merged(w)
+    assert [t.discussion_id for t in w.runner.review.left_open(mrs, w.runner.review._notes_by_repo(mrs))] == [asked]
+
+
+def test_a_thread_without_a_note_by_a_person_is_not_left_open_by_people(tmp_path):
+    """The bot's own thread, the code review's note signed by the approver and a scanner's finding are no one's to
+    resolve; a person's reply in the scanner's thread makes it theirs, as in open_threads."""
+    secrets = Secrets(tracker=YT_TOKEN, code_host=GL_TOKEN, slack=None, approver="glpat-approver-token-789")
+    approver = {"user": "acme-review-bot", "token_env": "GITLAB_REVIEW_TOKEN"}
+    with World(tmp_path, secrets, settings={"code_host": {"approver": approver,
+                                                          "ignore_authors": ["group_*_bot_*"]}}) as w:
+        published(w)
+        w.gl.note(1, w.gl.username, "Kept the old name as an alias", path="app/login.py", line=3)
+        w.gl.note(1, "acme-review-bot", "Suggestion: test the redirect too.\n\n<!-- arceus:review-1 -->",
+                  path="app/login.py", line=5)
+        _, replied = scanner_findings(w, 2)
+        w.gl.note(1, "reviewer", "This one is real, the token ends up in the log", discussion=replied)
+        mrs = all_merged(w)
+        threads = w.runner.review.left_open(mrs, w.runner.review._notes_by_repo(mrs))
+        assert [t.discussion_id for t in threads] == [replied]
+
+
+def test_a_merge_request_the_host_no_longer_has_is_left_out(w):
+    two_mrs(w)
+    w.gl.note(1, "reviewer", "Should this also log the failed attempt?", path="app/login.py", line=20)
+    theme = w.gl.note(2, "j.doe", "The colour is off in dark mode", path="s.css", line=1)
+    mrs = all_merged(w)
+    w.gl.mrs.remove(w.gl.mr(1))                     # deleted on GitLab since: its discussions answer 404
+    assert [t.discussion_id for t in w.runner.review.left_open(mrs, w.runner.review._notes_by_repo(mrs))] == [theme]
+
+
+def test_a_code_host_that_does_not_answer_raises_and_the_threads_are_read_once_it_is_back(w):
+    published(w)
+    d = w.gl.note(1, "reviewer", "Should this also log the failed attempt?", path="app/login.py", line=20)
+    mrs = all_merged(w)
+    w.gl.status = 503
+    with pytest.raises(ServiceError):
+        w.runner.review._notes_by_repo(mrs)
+    w.gl.status = None
+    w.clock.advance(15 * 60)                         # past the pause the outage set
+    assert [t.discussion_id for t in w.runner.review.left_open(mrs, w.runner.review._notes_by_repo(mrs))] == [d]
+
+
+# -- what the merge leaves open, on the ticket's merged comment (_still_open) ----------------------------------------
+
+def merged_comments(w: World) -> list[str]:
+    return [t for t in w.bot_comments() if "[arceus:merged]" in t]
+
+
+def merged_text(url: str, still_open: str = "") -> str:
+    """The merged comment of a task with one MR, with the section on what is still open."""
+    text = f"All merge requests of this task are merged; the runner has stopped following it:\n- {url}"
+    return text + (f"\n\nStill open, for people to take up.\n\n{still_open}" if still_open else "") \
+        + "\n\n[arceus:merged]"
+
+
+def test_a_request_still_waiting_for_its_round_is_named_by_its_link_when_the_mr_is_merged(w):
+    published(w)
+    w.gl.note(1, "reviewer", "@acme-agent-bot Please also cover the empty password", path="app/login.py", line=12)
+    note = w.gl._note
+    w.tick()                                         # taken; the round waits for review_debounce
+    assert [e for e in w.events_named("review_signal") if e.get("kind") == "review"]
+    w.gl.mrs[0]["state"] = "merged"                  # merged before the round went out
+    w.tick()
+    assert w.store.task("ACME-1").state == "done" and not sends(w)
+    url = w.gl.mrs[0]["web_url"]
+    # Its thread is still unresolved, but it is named once, as the request.
+    assert merged_comments(w) == [merged_text(url, f"Requests the agent never got:\n- {url}#note_{note} (reviewer)")]
+    assert "empty password" not in merged_comments(w)[0]
+
+
+def test_a_request_in_a_thread_people_resolved_before_the_merge_is_not_named(w):
+    """The agent never got it, but people resolved its thread: they settled what it asked, as for any thread."""
+    published(w)
+    d = w.gl.note(1, "reviewer", "@acme-agent-bot Please also cover the empty password", path="app/login.py", line=12)
+    note = w.gl._note
+    w.tick()                                         # taken; the round waits for review_debounce
+    assert [s.kind for s in w.store.signals("ACME-1", unbatched=True)] == ["review"]
+    for n in next(x for x in w.gl.discussions[1] if x["id"] == d)["notes"]:
+        n["resolved"] = True
+    w.gl.mrs[0]["state"] = "merged"
+    w.tick()
+    url = w.gl.mrs[0]["web_url"]
+    assert merged_comments(w) == [merged_text(url)]
+    assert f"#note_{note}" not in merged_comments(w)[0]
+
+
+def test_a_request_the_review_budget_held_back_is_named_when_people_merge_the_failed_task(w):
+    """The review rounds ran out with the request taken and never sent, and the task failed with its MR open; people
+    merged it anyway: the closing comment points to the request."""
+    object.__setattr__(w.cfg.limits, "max_review_rounds", 1)
+    published(w)
+    w.gl.note(1, "reviewer", "@acme-agent-bot Please rename this function", path="app/login.py", line=12)
+    w.tick()
+    later(w)
+    fix_and_settle(w)
+    w.gl.note(1, "reviewer", "@acme-agent-bot Please also cover the empty password")
+    note = w.gl._note
+    w.tick()
+    later(w)
+    task = w.store.task("ACME-1")
+    assert len(sends(w)) == 1 and task.state == "failed" and "review rounds allowed" in task.reason
+    w.gl.mrs[0]["state"] = "merged"
+    w.tick()
+    assert w.store.task("ACME-1").state == "done" and len(sends(w)) == 1
+    url = w.gl.mrs[0]["web_url"]
+    [merged] = merged_comments(w)
+    assert f"Requests the agent never got:\n- {url}#note_{note} (reviewer)\n" in merged
+    assert "empty password" not in merged
+
+
+def test_an_open_thread_of_people_is_named_by_its_link_when_the_mr_is_merged(w):
+    published(w)
+    w.gl.note(1, "reviewer", "Should this also log the failed attempt?", path="app/login.py", line=20)
+    note = w.gl._note
+    w.gl.mrs[0]["state"] = "merged"
+    later(w)
+    url = w.gl.mrs[0]["web_url"]
+    assert merged_comments(w) == [
+        merged_text(url, f"Threads people left unresolved:\n- {url}#note_{note} (app/login.py:20)")]
+    assert "log the failed attempt" not in merged_comments(w)[0]
+
+
+def test_a_resolved_thread_a_plain_comment_and_a_scanners_finding_are_not_named(scanned):
+    """None of them is for people to take up: a resolved thread is done, a plain comment ("LGTM") cannot be resolved,
+    and nobody answered the finding of an account of code_host.ignore_authors."""
+    w = scanned
+    published(w)
+    done = w.gl.note(1, "reviewer", "Typo in the docstring", path="app/login.py", line=3)
+    next(x for x in w.gl.discussions[1] if x["id"] == done)["notes"][0]["resolved"] = True
+    w.gl.note(1, "reviewer", "LGTM")
+    scanner_findings(w, 2)
+    w.gl.mrs[0]["state"] = "merged"
+    w.tick()
+    assert merged_comments(w) == [merged_text(w.gl.mrs[0]["web_url"])]
+
+
+def test_a_thread_named_for_its_request_is_not_named_again_as_unresolved(w):
+    published(w)
+    d = w.gl.note(1, "reviewer", "Should this also log the failed attempt?", path="app/login.py", line=20)
+    first = w.gl._note
+    w.gl.note(1, "j.doe", "@acme-agent-bot Yes, log it", discussion=d)
+    asked = w.gl._note
+    w.tick()
+    w.gl.mrs[0]["state"] = "merged"
+    w.tick()
+    url = w.gl.mrs[0]["web_url"]
+    assert merged_comments(w) == [merged_text(url, f"Requests the agent never got:\n- {url}#note_{asked} (j.doe)")]
+    assert f"#note_{first}" not in merged_comments(w)[0]
+
+
+def test_a_ticket_comment_still_waiting_is_named_by_its_author_and_time_not_its_words(w):
+    published(w)
+    w.yt.comment("2-1", "j.doe", "Please also cover the empty password")
+    written = w.yt.comments["2-1"][-1]["created"]
+    w.tick()
+    assert [s.kind for s in w.store.signals("ACME-1", unbatched=True)] == ["ticket"]
+    w.gl.mrs[0]["state"] = "merged"
+    w.tick()
+    named = f"Requests the agent never got:\n- a comment by j.doe on this ticket, {utc_text(written)}"
+    assert merged_comments(w) == [merged_text(w.gl.mrs[0]["web_url"], named)]
+    assert "empty password" not in merged_comments(w)[0]
+
+
+def test_a_request_in_a_round_the_engine_did_not_take_is_named(w):
+    published(w)
+    w.gl.note(1, "reviewer", "@acme-agent-bot Rename it")
+    note = w.gl._note
+    w.tick()
+    w.set_engine(lambda s: s["next_rc"].update({"worker-send": 6}))
+    later(w)
+    assert w.events_named("review_busy") and w.store.open_batch("ACME-1") is not None
+    w.gl.mrs[0]["state"] = "merged"
+    w.tick()
+    url = w.gl.mrs[0]["web_url"]
+    assert merged_comments(w) == [merged_text(url, f"Requests the agent never got:\n- {url}#note_{note} (reviewer)")]
+
+
+def test_a_request_the_agent_got_is_not_named_but_its_thread_left_unresolved_is(w):
+    """The agent answered in the thread, and GitLab still shows it unresolved: it is for people to resolve."""
+    published(w)
+    w.gl.note(1, "reviewer", "@acme-agent-bot Please rename this function", path="app/login.py", line=12)
+    note = w.gl._note
+    w.tick()
+    later(w)
+    fix_and_settle(w)
+    assert w.store.task("ACME-1").state == "code_review"
+    w.gl.mrs[0]["state"] = "merged"
+    w.tick()
+    url = w.gl.mrs[0]["web_url"]
+    assert merged_comments(w) == [
+        merged_text(url, f"Threads people left unresolved:\n- {url}#note_{note} (app/login.py:12)")]
+
+
+def test_two_merged_mrs_get_one_comment_naming_the_threads_of_both(w):
+    two_mrs(w)
+    w.gl.note(1, "reviewer", "Should this also log the failed attempt?", path="app/login.py", line=20)
+    platform = w.gl._note
+    w.gl.note(2, "j.doe", "The colour is off in dark mode", path="s.css", line=1)
+    theme = w.gl._note
+    w.gl.mrs[0]["state"] = "merged"
+    later(w)
+    assert w.store.task("ACME-1").state == "code_review" and not merged_comments(w)   # the other one is still open
+    w.gl.mrs[1]["state"] = "merged"
+    later(w)
+    p, t = (m["web_url"] for m in w.gl.mrs)
+    [merged] = merged_comments(w)
+    assert merged == (f"All merge requests of this task are merged; the runner has stopped following it:\n- {p}\n- {t}"
+                      "\n\nStill open, for people to take up.\n\nThreads people left unresolved:\n"
+                      f"- {p}#note_{platform} (app/login.py:20)\n- {t}#note_{theme} (s.css:1)\n\n[arceus:merged]")
+
+
+def test_merged_and_closed_names_only_what_is_left_open_on_the_merged_mr(w):
+    """A request taken on the MR closed without merge is not named either: what it asks about was not merged."""
+    two_mrs(w)
+    w.gl.note(1, "reviewer", "Should this also log the failed attempt?", path="app/login.py", line=20)
+    w.gl.note(1, "reviewer", "@acme-agent-bot Please also cover the empty password", path="app/login.py", line=12)
+    asked = w.gl._note
+    w.gl.note(2, "j.doe", "The colour is off in dark mode", path="s.css", line=1)
+    theme = w.gl._note
+    w.tick()
+    assert [s.kind for s in w.store.signals("ACME-1", unbatched=True)] == ["review"]
+    close(w, 0)
+    w.gl.mrs[1]["state"] = "merged"
+    w.tick()
+    p, t = (m["web_url"] for m in w.gl.mrs)
+    assert merged_comments(w) == [
+        "Every merge request of this task is merged or closed; the runner has stopped following it."
+        f"\n\nMerged:\n- {t}\n\nClosed without merge:\n- {p}\n\nStill open, for people to take up.\n\n"
+        f"Threads people left unresolved:\n- {t}#note_{theme} (s.css:1)\n\n[arceus:merged]"]
+    assert f"#note_{asked}" not in merged_comments(w)[0]
+
+
+def test_with_nothing_left_open_the_merged_comment_is_as_before(w):
+    published(w)
+    w.gl.mrs[0]["state"] = "merged"
+    w.tick()
+    assert merged_comments(w) == [merged_text(w.gl.mrs[0]["web_url"])]
+
+
+def test_a_code_host_that_does_not_answer_leaves_the_ticket_as_it_is_until_it_does(tmp_path, secrets, monkeypatch):
+    """What is open is read before anything is written: while GitLab does not answer the ticket gets no comment, is
+    not moved and not tagged, and the task is not done; once it answers, one comment names what is open."""
+    with World(tmp_path, secrets, settings={"tracker": {"tags_on": {"merged": {"add": ["ready for dev"]}}}}) as w:
+        w.yt.states.append("Testing")
+        w.yt.tags.add("ready for dev")
+        published(w)
+        w.gl.note(1, "reviewer", "Should this also log the failed attempt?", path="app/login.py", line=20)
+        gl = w.runner.code_host
+        real = gl.notes
+
+        def down(*args):
+            raise ServiceError("gitlab", "502 Bad Gateway", 502)
+
+        monkeypatch.setattr(gl, "notes", down)
+        w.gl.mrs[0]["state"] = "merged"
+        w.tick()
+        w.tick()
+        assert w.store.task("ACME-1").state == "code_review" and w.events_named("review_poll_failed")
+        assert not merged_comments(w) and w.store.action("ACME-1:comment:merged") is None
+        assert w.yt.issue_fields["2-1"]["State"] == {"name": "Code Review"} and not w.events_named("ticket_moved")
+        assert "ready for dev" not in w.yt.issue_tags["2-1"]
+        monkeypatch.setattr(gl, "notes", real)
+        w.tick()
+        [merged] = merged_comments(w)
+        assert "Threads people left unresolved:" in merged
+        assert w.store.task("ACME-1").state == "done" and w.yt.issue_fields["2-1"]["State"] == {"name": "Testing"}
+        assert "ready for dev" in w.yt.issue_tags["2-1"]
+        later(w)
+        assert len(merged_comments(w)) == 1 and len(w.events_named("task_merged")) == 1
+
+
+def test_a_restart_and_later_polls_name_nothing_twice(w):
+    published(w)
+    w.gl.note(1, "reviewer", "@acme-agent-bot Please also cover the empty password", path="app/login.py", line=12)
+    w.tick()
+    w.gl.mrs[0]["state"] = "merged"
+    w.tick()
+    w.restart()
+    later(w)
+    later(w)
+    [merged] = merged_comments(w)
+    assert merged.count("#note_") == 1 and len(w.events_named("task_merged")) == 1 and not sends(w)
+
+
+def test_a_retry_after_the_comment_was_posted_posts_no_second_one(w):
+    """Stopped after the comment and before the task was marked done, the runner comes back to the merge and
+    composes the comment again, with a thread written since: the ticket keeps the one it has."""
+    published(w)
+    w.gl.mrs[0]["state"] = "merged"
+    w.tick()
+    w.store.update_task("ACME-1", state="code_review", reason=None)
+    w.gl.note(1, "reviewer", "Should this also log the failed attempt?", path="app/login.py", line=20)
+    w.restart()
+    later(w)
+    assert merged_comments(w) == [merged_text(w.gl.mrs[0]["web_url"])]
+    assert w.store.task("ACME-1").state == "done"

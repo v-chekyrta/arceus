@@ -148,7 +148,7 @@ class ReviewTexts:
                 lines.append(f"- What was run: {v['checked']}")
         lines += [f"- CI: {self._ci_words(mr['ci'])}", ""]
         blockers = [f for f in v.get("findings", []) if f["severity"] == "blocker"]
-        suggestions = [f for f in v.get("findings", []) if f["severity"] == "suggestion"]
+        suggestions = self._suggestions(mr)
         fits = [f for f in v.get("findings", []) if f["severity"] == "fit"]
         attention = self._attention(mr)
         if outcome == "approved" and fits:
@@ -204,6 +204,14 @@ class ReviewTexts:
         if suggestions:
             lines += ["", "Suggestions (not blocking):", *(f"- {self._finding(f)}" for f in suggestions)]
         return "\n".join(lines)[:60000]
+
+    @staticmethod
+    def _suggestions(mr: dict) -> list[dict]:
+        """The findings the review's note on this merge request lists as suggestions (not blocking): none for one that
+        went stale while the review ran, as its note shows nothing the review found (_mr_text)."""
+        if mr.get("stale"):
+            return []
+        return [f for f in (mr.get("verdict") or {}).get("findings", []) if f.get("severity") == "suggestion"]
 
     def _answer_words(self, task: Task) -> str:
         """On the MR's note: the question is answered on the ticket, and the review asked for again after that."""
