@@ -391,7 +391,7 @@ class Publisher:
             return existing
         return self.host.create_mr(repo.id, source_branch=branch, target_branch=repo.default_branch or task.base_branch,
                                    title=title()[:250], description=description,
-                                   label=self.cfg.code_host.mr_label)
+                                   label=self.cfg.code_host.mr_label, draft=self.cfg.code_host.mr_draft)
 
     def _mr_title(self, task: Task, path: Path, target: str, sha: str) -> str:
         """A new MR's title, made from `code_host.mr_title`. The commits are read only for a template that names

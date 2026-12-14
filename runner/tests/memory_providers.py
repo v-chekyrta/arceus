@@ -220,6 +220,7 @@ class PullRequest:
     title: str
     description: str
     label: str
+    draft: bool = False
     state: str = "opened"
     closed_at_ms: int | None = None
     ci: dict | None = None  # {"id", "sha", "status", "url"}
@@ -285,9 +286,10 @@ class MemoryHost:
         return self._mr(mine[-1]) if mine else None
 
     def create_mr(self, repo_id, *, source_branch: str, target_branch: str, title: str, description: str,
-                  label: str) -> MergeRequest:
+                  label: str, draft: bool = False) -> MergeRequest:
         self.seq += 1
-        pr = PullRequest(repo_id, f"{self.seq:03d}", source_branch, target_branch, title, description, label)
+        pr = PullRequest(repo_id, f"{self.seq:03d}", source_branch, target_branch, title, description, label,
+                         draft=draft)
         self.prs.append(pr)
         return self._mr(pr)
 

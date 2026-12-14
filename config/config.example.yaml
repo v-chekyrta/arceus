@@ -64,7 +64,7 @@ tracker:
   assignee_field: Assignee             # set to the bot on take; null: leave alone
 
 # Repositories, MRs and CI. `type`: gitlab.
-# Common to all code hosts: token_env, bot_user, git_author, exclude_repos, branch_prefix, mr_label, mr_title,
+# Common to all code hosts: token_env, bot_user, git_author, exclude_repos, branch_prefix, mr_label, mr_title, mr_draft,
 # approver, ignore_authors; the rest are per type.
 code_host:
   type: gitlab
@@ -78,6 +78,7 @@ code_host:
   # {commit_subject} the subject of the oldest commit the MR brings in whose type is not test, chore, style, ci, build
   # or docs (else of the oldest). "{commit_subject}" suits a project whose CI checks MR titles (commitlint).
   # mr_title: "{key}: {summary}"
+  # mr_draft: false   # true: every MR the runner opens is a draft until a person marks it ready
   # Accounts whose MR notes the runner does not listen to (masks, e.g. a SAST scanner's); not bot_user nor approver.
   # ignore_authors: [group_*_bot_*]
   # GitLab

@@ -35,6 +35,7 @@ from arceus_runner.integrations import (
 from arceus_runner.times import parse_time
 
 PAGE = 100
+DRAFT_PREFIX = "Draft: "
 UPLOAD_TIMEOUT = 120  # seconds: a recording is megabytes, more than the usual read timeout allows
 
 
@@ -120,10 +121,12 @@ class GitLabWriter(GitLab):
         return _mr(items[0]) if items else None
 
     def create_mr(self, project_id: int, *, source_branch: str, target_branch: str, title: str, description: str,
-                  label: str) -> MergeRequest:
+                  label: str, draft: bool = False) -> MergeRequest:
         """GitLab takes a push before its API knows the branch: an MR asked for right after the push is refused with
         `source_branch does not exist` for a moment. That answer is asked again a few times, a few seconds apart;
         a refusal creates nothing, so asking again cannot make a second MR."""
+        if draft:
+            title = DRAFT_PREFIX + title  # GitLab's API has no draft flag on create: the title marks it
         body = {"source_branch": source_branch, "target_branch": target_branch, "title": title,
                 "description": description, "labels": label, "remove_source_branch": False}
         path = f"/api/v4/projects/{project_id}/merge_requests"
@@ -378,9 +381,9 @@ class GitLabHost:
         return self.api.branch_mr(repo_id, branch)
 
     def create_mr(self, repo_id: Id, *, source_branch: str, target_branch: str, title: str, description: str,
-                  label: str) -> MergeRequest:
+                  label: str, draft: bool = False) -> MergeRequest:
         return self.api.create_mr(repo_id, source_branch=source_branch, target_branch=target_branch, title=title,
-                                  description=description, label=label)
+                                  description=description, label=label, draft=draft)
 
     def mr_status(self, repo_id: Id, iid: Id) -> MRStatus:
         return self.api.mr_status(repo_id, iid)
