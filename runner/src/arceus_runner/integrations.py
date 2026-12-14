@@ -393,8 +393,8 @@ class CodeHost(Protocol):
         """The newest merge request from this branch in any state: opened, merged or closed by a person."""
 
     def create_mr(self, repo_id: Id, *, source_branch: str, target_branch: str, title: str, description: str,
-                  label: str) -> MergeRequest:
-        """Open a new merge request. The caller has looked for an existing one first."""
+                  label: str, draft: bool = False) -> MergeRequest:
+        """Open a new merge request, a draft when asked. The caller has looked for an existing one first."""
 
     def mr_status(self, repo_id: Id, iid: Id) -> MRStatus: ...
 

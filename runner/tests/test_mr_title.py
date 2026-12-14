@@ -213,3 +213,17 @@ def test_the_commits_are_not_read_for_a_title_that_does_not_name_them(plain, mon
     monkeypatch.setattr(Git, "commit_subjects", lambda self, *a: reads.append(a) or [])
     published(plain)
     assert plain.gl.mrs[0]["title"] == "ACME-1: Fix login page" and reads == []
+
+
+def test_with_mr_draft_a_new_mr_is_opened_as_a_draft(tmp_path, secrets):
+    """A project whose people mark an MR ready themselves: GitLab reads the title's marker as the draft flag."""
+    with World(tmp_path, secrets, settings={"code_host": {"mr_draft": True}}) as world:
+        published(world)
+        [mr] = world.gl.mrs
+        assert mr["title"] == "Draft: ACME-1: Fix login page"
+
+
+def test_without_mr_draft_a_new_mr_is_opened_ready(plain):
+    published(plain)
+    [mr] = plain.gl.mrs
+    assert mr["title"] == "ACME-1: Fix login page"

@@ -243,6 +243,9 @@ class CodeHostConfig(Strict):
     # The title of an MR the runner opens: text with {key} (the ticket's id), {summary} (its summary) and
     # {commit_subject} (the subject of a commit the MR brings in, chosen as docs/task-lifecycle.md says).
     mr_title: str = "{key}: {summary}"
+    # Open the MR as a draft, for a project whose people mark an MR ready themselves; a draft is not merged until
+    # they do, a merge asked with a tag included.
+    mr_draft: bool = False
     approver: Approver | None = None  # review_agent: who approves; without it the review only comments
     ignore_authors: list[str] = []  # username masks (e.g. a scanner's) whose MR notes the runner does not listen to
 
