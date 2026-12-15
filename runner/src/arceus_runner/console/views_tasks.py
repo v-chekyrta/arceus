@@ -222,7 +222,7 @@ def gather(cfg: Config, key: str, config_path, now: float | None = None) -> dict
             "limits": _limits(cfg, task, now, _config_note(config_path, store))
             if taken else None,
             "branch": task.branch if task and task.kind != "review" else "",
-            "base_branch": task.base_branch if task else "",
+            "base_branch": (task.work_base or task.base_branch) if task else "",
             "mrs": _mrs(store, task) if taken else [], "research": bool(task and task.research),
             "reviews": [], "now": now,
         }

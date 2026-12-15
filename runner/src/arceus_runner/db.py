@@ -225,7 +225,7 @@ class Store:
 TASK_FIELDS = ("task_id", "issue_db_id", "state", "summary", "tag_author", "repo", "repo_path", "branch",
                "base_branch", "question_id", "question_at_ms", "reason", "mr_urls", "attempt_started",
                "extra_repos", "review_rounds", "ci_attempts", "published_at_ms", "failed_at_ms",
-               "review_answers", "kind", "question", "attempt_pause", "stop_after_ms")
+               "review_answers", "kind", "question", "attempt_pause", "stop_after_ms", "work_base")
 TASK_COLUMNS = (*TASK_FIELDS, "updated_at")  # read: the last change is set by the store itself, never written
 
 
@@ -257,6 +257,7 @@ class Task:
     question: str | None = None  # JSON {id, text, options, blocked[, review, no_change]}: the last question asked
     attempt_pause: str | None = None  # JSON {dispatch, since, total}: the attempt's pauses for a usage limit
     stop_after_ms: int | None = None  # a `/stop` written before this (ms) is not for the run now (stops.py)
+    work_base: str = ""  # the branch the work starts from where a repository has it; "": its default branch
     updated_at: str = ""     # when the record last changed: for a task that is over, when it ended
 
     @property

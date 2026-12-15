@@ -10,6 +10,7 @@ import fnmatch
 import os
 import re
 import string
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import time, timedelta
 from pathlib import Path
@@ -52,6 +53,14 @@ _ENV_NAME = re.compile(r"^[A-Z_][A-Z0-9_]*$")
 
 class Strict(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, populate_by_name=True)
+
+
+_BRANCH = re.compile(r"^[A-Za-z0-9._][A-Za-z0-9._/-]*$")
+
+
+def _branch_name(v: str) -> bool:
+    """A name git takes for a branch: no space, no leading dash or slash, no `..`, no trailing slash or `.lock`."""
+    return bool(_BRANCH.match(v)) and ".." not in v and not v.endswith(("/", ".lock")) and "//" not in v
 
 
 def _env_name(v: str | None) -> str | None:
@@ -243,6 +252,11 @@ class CodeHostConfig(Strict):
     # The title of an MR the runner opens: text with {key} (the ticket's id), {summary} (its summary) and
     # {commit_subject} (the subject of a commit the MR brings in, chosen as docs/task-lifecycle.md says).
     mr_title: str = "{key}: {summary}"
+    # The branch a task's work starts from and its MRs merge into, in each repository that has it; a repository
+    # without it uses its default branch. `branch_tags` picks it by a tag of the ticket ({lab: lab}); `base_branch`
+    # is the one for a ticket with none of those tags. Neither set: every repository's default branch.
+    base_branch: str | None = None
+    branch_tags: dict[str, str] = {}
     approver: Approver | None = None  # review_agent: who approves; without it the review only comments
     ignore_authors: list[str] = []  # username masks (e.g. a scanner's) whose MR notes the runner does not listen to
 
@@ -254,6 +268,39 @@ class CodeHostConfig(Strict):
         if not v.endswith("/") or v.startswith("/") or " " in v:
             raise ValueError("must look like 'agent/'")
         return v
+
+    @field_validator("base_branch")
+    @classmethod
+    def _base(cls, v: str | None) -> str | None:
+        if v is not None and not _branch_name(v):
+            raise ValueError(f"{v!r} is not a branch name")
+        return v
+
+    @field_validator("branch_tags")
+    @classmethod
+    def _branch_tags(cls, v: dict[str, str]) -> dict[str, str]:
+        seen: set[str] = set()
+        for tag, branch in v.items():
+            if not tag.strip() or tag.strip() != tag:
+                raise ValueError(f"{tag!r} is not a tag name")
+            if tag.lower() in seen:
+                raise ValueError(f"{tag!r} is given twice")
+            seen.add(tag.lower())
+            if not _branch_name(branch):
+                raise ValueError(f"{tag}: {branch!r} is not a branch name")
+        return v
+
+    def work_base(self, tags: Iterable[str]) -> tuple[str, list[str]]:
+        """The base branch for a ticket with these tags ("" for each repository's default), and, when its tags of
+        branch_tags name different branches, those tags: then the choice is people's and the base is ""."""
+        mine = {t.lower() for t in tags}
+        hits = sorted(tag for tag in self.branch_tags if tag.lower() in mine)
+        branches = {self.branch_tags[tag] for tag in hits}
+        if len(branches) > 1:
+            return "", hits
+        if branches:
+            return branches.pop(), []
+        return self.base_branch or "", []
 
     @field_validator("mr_title")
     @classmethod
@@ -1099,6 +1146,15 @@ class Config(Strict):
             raise ValueError(f"security.reviewers must not contain the bot itself ({self.tracker.bot_user})")
         if len(set(s.reviewers)) != len(s.reviewers):
             raise ValueError("security.reviewers has duplicates")
+        return self
+
+    @model_validator(mode="after")
+    def _branch_tags(self) -> Config:
+        from arceus_runner.platforms import runner_tags
+        own = runner_tags(self.tracker.tags)
+        for tag in self.code_host.branch_tags:
+            if tag.lower() in own:
+                raise ValueError(f"code_host.branch_tags: {tag!r} is one of the runner's own tags")
         return self
 
     @model_validator(mode="after")

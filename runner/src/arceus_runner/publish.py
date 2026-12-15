@@ -139,7 +139,8 @@ class Publisher:
             shots = self._mr_media(task, repo.id, repo.relative_path, media.for_repo(visuals, repo.relative_path))
             description = self._mr_description(task, show, path, r, shots, targets[path])
             existed = {m.repo: m for m in self.store.task_mrs(task.task_id)}.get(repo.relative_path)
-            mr = self._open_mr(repo, task, branch, description, after_closed=bool(r.get("after_closed")),
+            mr = self._open_mr(repo, task, branch, targets[path].removeprefix("origin/"), description,
+                               after_closed=bool(r.get("after_closed")),
                                title=functools.partial(self._mr_title, task, path, targets[path], sha))
             if (existed or mr.state != "opened" or self.store.task_mrs(task.task_id)) \
                     and not (receipt.get("no_outcome") and existed):
@@ -378,7 +379,7 @@ class Publisher:
             return remote
         return None
 
-    def _open_mr(self, repo: Repo, task: Task, branch: str, description: str, after_closed: bool,
+    def _open_mr(self, repo: Repo, task: Task, branch: str, target: str, description: str, after_closed: bool,
                  title: Callable[[], str]) -> MergeRequest:
         """The branch's MR, created unless it already has one (a retry after a crash, or a person closed it).
 
@@ -389,7 +390,7 @@ class Publisher:
         existing = self.host.branch_mr(repo.id, branch)
         if existing and not (after_closed and existing.state == "closed"):
             return existing
-        return self.host.create_mr(repo.id, source_branch=branch, target_branch=repo.default_branch or task.base_branch,
+        return self.host.create_mr(repo.id, source_branch=branch, target_branch=target,
                                    title=title()[:250], description=description,
                                    label=self.cfg.code_host.mr_label)
 
@@ -405,10 +406,10 @@ class Publisher:
 
     def _targets(self, task: Task, plan: list[tuple[Path, dict]], group: dict) -> dict[Path, str]:
         """The remote branch each repository's work merges into: the target of its MR when it has one (a person
-        may have pointed it at a release branch, and the agent rebased onto that), else the default branch."""
+        may have pointed it at a release branch, and the agent rebased onto that), else the task's base there."""
         out = {}
         for path, r in plan:
-            default = group[path].default_branch or task.base_branch or "main"
+            default = self.workspace.work_base(task, group[path], path)
             mr = self.host.branch_mr(group[path].id, r["branch"])
             target = mr.target if mr and mr.target else default
             if target != default:

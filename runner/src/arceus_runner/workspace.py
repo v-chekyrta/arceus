@@ -91,13 +91,21 @@ class Workspace:
         if dirty:
             return f"{START_REFUSED[77]}: {', '.join(dirty)}"
         for repo in mine:
-            self.git.start_branch(self.cfg.paths.workspace / repo.relative_path, task.branch,
-                                  f"origin/{repo.default_branch or 'main'}")
+            path = self.cfg.paths.workspace / repo.relative_path
+            self.git.start_branch(path, task.branch, f"origin/{self.work_base(task, repo, path)}")
         self.prepare_home(repos, notes)
         self.write_extra_dirs(task)
         self.events.emit("workspace_ready", task_id=task.task_id, repos=len(mine),
                          seconds=round((self.now() - started).total_seconds(), 1))
         return None
+
+    def work_base(self, task: Task, repo: Repo, path: Path) -> str:
+        """The branch the task's work in this repository starts from and merges into: the task's base where the
+        repository has it (as last fetched), else the repository's default branch."""
+        default = repo.default_branch or "main"
+        if task.work_base and task.work_base != default and self.git.ref_sha(path, f"origin/{task.work_base}"):
+            return task.work_base
+        return default
 
     def notes_file(self, task: Task) -> Path:
         return self.cfg.paths.db.parent / "tasks" / task.task_id / "project-notes.md"

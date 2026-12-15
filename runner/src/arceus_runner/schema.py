@@ -727,3 +727,13 @@ MIGRATIONS.append(
     UPDATE tasks SET stop_after_ms = CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)
     """
 )
+
+
+MIGRATIONS.append(
+    # 30: the branch the task's work starts from and its MRs merge into, in each repository that has it, chosen when
+    # the ticket is taken (code_host.branch_tags, base_branch) and kept for every follow-up; "" for each repository's
+    # default branch, as every task before had.
+    """
+    ALTER TABLE tasks ADD COLUMN work_base TEXT NOT NULL DEFAULT ''
+    """
+)
