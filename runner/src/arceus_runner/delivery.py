@@ -274,10 +274,15 @@ class Delivery(Questions, ResearchRuns, Journal, Stops):
 
         # A question instead of a change: decided once, here, and kept for every follow-up and restart.
         kind = "research" if c.tags.research in tags else "code"
+        # So is the branch the work starts from: a tag changed later does not move work already under way.
+        work_base, clash = self.cfg.code_host.work_base(tags)
+        if clash:
+            return self._base_unclear(decision, details, clash)
         base = dict(task_id=details.key, issue_db_id=details.db_id, summary=details.summary[:300],
                     tag_author=decision.author, base_branch="", question_id=None, question_at_ms=None,
                     reason=None, mr_urls="[]", attempt_started=None, kind=kind,
-                    stop_after_ms=decision.tagged_at_ms)  # a `/stop` from before the tag is not for this run
+                    stop_after_ms=decision.tagged_at_ms,  # a `/stop` from before the tag is not for this run
+                    work_base=work_base)
         repos = self.workspace.group()
         if not repos:
             if taken_over:
@@ -326,6 +331,16 @@ class Delivery(Questions, ResearchRuns, Journal, Stops):
         self.events.emit("task_not_taken", task_id=decision.issue_key, reason=reason)
         self.store.mark_let_go(decision.issue_key, decision.tag_activity_id, self.now().isoformat())
         return False
+
+    def _base_unclear(self, decision: TriggerDecision, details: IssueDetails, tags: list[str]) -> bool:
+        """The ticket's tags name different base branches (code_host.branch_tags): which one is people's choice, so
+        the ticket is told and let go; setting the queue tag again after leaving one of them queues it anew."""
+        branches = ", ".join(f"`{t}` → `{self.cfg.code_host.branch_tags[t]}`" for t in tags)
+        self.tracker.add_comment(details.db_id,
+                                 f"{self.tracker.mention(decision.author)}, this ticket's tags name different branches "
+                                 f"for the work to start from ({branches}), so the agent has not taken it. Leave one "
+                                 f"of these tags and set `{self.cfg.tracker.tags.queue}` again.")
+        return self._not_taken(decision, f"its tags name different base branches: {', '.join(tags)}")
 
     def _not_readable(self, decision: TriggerDecision, resource: str, what: str, error: Exception) -> bool:
         """The tracker refused part of the ticket on its turn: the next ticket goes now, this one again after the
@@ -604,7 +619,10 @@ class Delivery(Questions, ResearchRuns, Journal, Stops):
         self.comment_once(task, "claim", f"The agent has taken this ticket: branch `{task.branch}` in the "
                                          f"{n} {'repository' if n == 1 else 'repositories'} of "
                                          f"{self.host.scope_kind} `{self.host.scope}`. It decides which of them "
-                                         "the ticket needs; merge requests will appear wherever it changes something.")
+                                         "the ticket needs; merge requests will appear wherever it changes something."
+                                         + (f" The work starts from `{task.work_base}` and merges into it in each "
+                                            "repository that has it, elsewhere from the default branch."
+                                            if task.work_base else ""))
         return True
 
     def dispatch(self, task: Task, text: str, clearance) -> None:

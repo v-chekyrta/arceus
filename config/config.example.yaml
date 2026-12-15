@@ -65,7 +65,7 @@ tracker:
 
 # Repositories, MRs and CI. `type`: gitlab.
 # Common to all code hosts: token_env, bot_user, git_author, exclude_repos, branch_prefix, mr_label, mr_title,
-# approver, ignore_authors; the rest are per type.
+# base_branch, branch_tags, approver, ignore_authors; the rest are per type.
 code_host:
   type: gitlab
   # token_env: GITLAB_TOKEN            # the variable in secrets.env with its token (each type has a default)
@@ -78,6 +78,12 @@ code_host:
   # {commit_subject} the subject of the oldest commit the MR brings in whose type is not test, chore, style, ci, build
   # or docs (else of the oldest). "{commit_subject}" suits a project whose CI checks MR titles (commitlint).
   # mr_title: "{key}: {summary}"
+  # The branch a ticket's work starts from and its MRs merge into, in each repository that has it (elsewhere the
+  # repository's default branch), chosen when the ticket is taken and kept for its follow-ups. branch_tags picks it
+  # by a tag of the ticket, any names the team uses; base_branch is the one for a ticket with none of those tags.
+  # Tags that name different branches are refused on the ticket. Neither set: every repository's default branch.
+  # base_branch: develop
+  # branch_tags: { lab: lab }
   # Accounts whose MR notes the runner does not listen to (masks, e.g. a SAST scanner's); not bot_user nor approver.
   # ignore_authors: [group_*_bot_*]
   # GitLab

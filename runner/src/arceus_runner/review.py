@@ -436,7 +436,7 @@ class ReviewLoop:
                 return False
             return True  # sent on a later tick
         who = st.closed_by or "a person"
-        target = self._target(mr)
+        target = st.target or self._target(task, mr)
         text = (f"{who} closed the MR in {mr.repo} without merging it: {mr.url}. Its changes are not wanted in this "
                 f"task. Take them out: git revert your commits for this ticket in {mr.repo} on {task.branch} (no reset, "
                 f"no force push), so that the branch has no difference from origin/{target}. The runner then leaves "
@@ -455,7 +455,7 @@ class ReviewLoop:
             return
         if st.conflict is not True or mr.handled_conflict == st.sha:
             return
-        default = self._target(mr)
+        default = self._target(task, mr)
         text = conflict_text(mr.repo, st.target or default, default)
         sig_id = _conflict_signal(mr, st.sha)
         if self.store.signal(sig_id):  # this commit conflicted before, then merged cleanly until the target moved
@@ -497,10 +497,11 @@ class ReviewLoop:
                 return False
         return True
 
-    def _target(self, mr) -> str:
+    def _target(self, task: Task, mr) -> str:
+        """The branch the task's work in the MR's repository starts from (Workspace.work_base)."""
         for r in self.d.workspace.group():
             if r.relative_path == mr.repo:
-                return r.default_branch or "main"
+                return self.d.workspace.work_base(task, r, self.cfg.paths.workspace / r.relative_path)
         return "main"
 
     def _ticket_comments(self, task: Task, now: str) -> None:
