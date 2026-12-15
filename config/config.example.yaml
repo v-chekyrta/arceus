@@ -8,7 +8,7 @@ project: acme-shop                     # for logs, metrics, dashboards (a-z, 0-9
 mode: observe
 
 # Where tasks come from. `type`: youtrack, or your own module (docs/integrations.md).
-# Common to all trackers: token_env, bot_user, allowed_users, platforms, tags, tags_on, states, progress_comment;
+# Common to all trackers: token_env, bot_user, allowed_users, platforms, tags, tags_on, states, progress_comment, language;
 # the rest are per type.
 tracker:
   type: youtrack
@@ -51,6 +51,9 @@ tracker:
   # the agent's latest actions, the steps, the MRs. false: that comment stays as it was posted; the console's
   # Progress card shows the same story either way.
   # progress_comment: true
+  # The language the agent writes in on the ticket: its questions and their options, the summary of a run that
+  # changes no code, a research answer. Commits and merge requests stay in English, as do the runner's own words.
+  # language: English
   # Which queued ticket starts first. Without it, the one tagged first. With it, by these fields of the tracker,
   # the most significant first, each by where its value stands in the field's own list (Show-stopper before
   # Critical); a ticket with the field empty after every ticket that has it; tickets equal in all of them by when

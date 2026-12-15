@@ -157,6 +157,9 @@ class IssueTrackerConfig(Strict):
     tags_on: TagsOn = TagsOn()
     states: TrackerStates
     progress_comment: bool = True
+    # The language of what the agent writes for the ticket: its questions, the summary of a run that changes no
+    # code, a research answer. Commits and merge requests stay in English; the runner's own words stay as they are.
+    language: str = Field(default="English", min_length=2)
     # The tracker's fields whose values decide which queued ticket starts first, the most significant first
     # ([Priority, Severity]): each by the position of its value in the field's own list, an empty value after every
     # other; tickets equal in all of them by when they were tagged. Empty: by when they were tagged alone.

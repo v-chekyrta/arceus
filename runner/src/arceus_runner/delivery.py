@@ -385,7 +385,8 @@ class Delivery(Questions, ResearchRuns, Journal, Stops):
             text += "\n\n" + parent_section(parent)
         if comments:
             text += "\n\n" + comments_section(comments)
-        brief = research_brief(self.answer_file(task, self.research_run(task))) if task.research else ""
+        brief = research_brief(self.answer_file(task, self.research_run(task)),
+                                                 self.cfg.tracker.language) if task.research else ""
         if files:
             texts = [("the description", None, details.description),
                      *((f"the comment by {x.author} of {materials._when(x.created)}", str(x.id), x.text) for x in comments)]
