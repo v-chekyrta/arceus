@@ -438,3 +438,18 @@ def test_notes_for_a_person_that_cannot_be_read_are_said_to_exist(w):
     w.tick()
     [note] = [t for t in w.bot_comments() if "[arceus:answer:1:1]" in t]
     assert "**Left for a person to decide.**" in note and OUTSIDE_UNREAD in note
+
+
+def test_the_agent_writes_the_ticket_in_the_tracker_language(w):
+    from arceus_runner.texts import home_files, research_brief
+    assert w.cfg.tracker.language == "English"
+    ask(w)
+    agents = (w.cfg.paths.workspace / "AGENTS.md").read_text()
+    assert "The ticket language is English" in agents
+    [d] = w.calls("dispatch")
+    assert "whoever reads the ticket, in English." in d["argv"][-1]
+    home = w.cfg.paths.workspace.resolve()
+    ukrainian = home_files("GitLab group `acme`", [], home, ticket_language="Ukrainian")["AGENTS.md"]
+    assert "The ticket language is Ukrainian" in ukrainian and "merge requests are in English" in ukrainian
+    assert "ticket language" not in home_files("GitLab group `acme`", [], home, reading=True)["AGENTS.md"]
+    assert research_brief(answer_file(w), "Ukrainian").count("in Ukrainian.") == 1

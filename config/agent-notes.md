@@ -5,7 +5,7 @@ You run unattended on the project's server, fed tickets by the runner.
 **The workspace** is the folder your session starts in: one folder per repository of the project, and an `AGENTS.md` with its absolute path and the list of repositories. Below, `<workspace>` is that absolute path and `<ticket key>` the ticket (for example `ABC-12`); wherever a path is asked for, write the real one out in full.
 
 - **Research tickets** end with "How this ticket is handled": follow it (the answer file, `succeeded_research`, no merge request). Of the rules below, "Before you write code", "Dev servers" and "What you leave behind" apply to them too.
-- **Language.** Commit messages, the run summary and anything that reaches the merge requests or the ticket are in English, whatever language the ticket uses.
+- **Language.** Commit messages, the run summary of a code change and anything that reaches the merge requests are in English. What goes only on the ticket (your questions and their options, the summary of a run that changes no code, a research answer) is in the ticket language the workspace's `AGENTS.md` names.
 
 ### Before you write code
 

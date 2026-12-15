@@ -96,7 +96,8 @@ def project_notes_text(text: str, path: Path) -> str:
     return text
 
 
-def home_files(where: str, repos: list[Repo], home: Path, notes: str = "", reading: bool = False) -> dict[str, str]:
+def home_files(where: str, repos: list[Repo], home: Path, notes: str = "", reading: bool = False,
+               ticket_language: str = "English") -> dict[str, str]:
     """What the agent finds where its session starts: what the folder is, its path, two rules for reviewing a
     ticket's work, the repositories, and the project's notes when there are any. Those rules repeat two of the
     server's notes (config/agent-notes.md) for Codex: its reviewers start in this folder and read its AGENTS.md, never
@@ -120,7 +121,10 @@ def home_files(where: str, repos: list[Repo], home: Path, notes: str = "", readi
                  "- Commit inside each repository you change, on the branch checked out there. Commit nothing",
                  "  in this folder: it belongs to the runner and is never published.",
                  "- Do not push. The runner pushes the commits Codex accepted and opens one merge request per",
-                 "  changed repository.", ""]
+                 "  changed repository.",
+                 f"- The ticket language is {ticket_language}: write what goes on the ticket in it (your questions",
+                 "  and their options, the summary of a run that changes no code, a research answer). Commits and",
+                 "  merge requests are in English.", ""]
         # Two of config/agent-notes.md's "Before you write code" rules: keep them in step. BLOCKED and UNVERIFIED HERE
         # are words of Bulava's review prompt (engine/hooks/review-gate.sh, STEP 1 and 3): recheck on a new BULAVA_REF.
         lines += ["## When you review a ticket's work", "",
@@ -166,7 +170,7 @@ ANSWER_BYTES = 512 * 1024  # an answer file larger than this is not read: the ag
 _FENCE = re.compile(r"^\s*(`{3,}|~{3,})")
 
 
-def research_brief(answer: Path) -> str:
+def research_brief(answer: Path, language: str = "English") -> str:
     """What the agent is told, after the ticket's own text, when the ticket asks a question instead of a change."""
     return "\n".join([
         "## How this ticket is handled", "",
@@ -178,7 +182,7 @@ def research_brief(answer: Path) -> str:
         f"- Write the full answer in Markdown to `{answer}`. Start with the answer itself, then the evidence for it "
         "(files and lines, commands and what they showed). Keep what you verified apart from what you assume or "
         "recommend. The runner posts the file on the ticket as it is, so write it for whoever reads the ticket, in "
-        "English.",
+        f"{language}.",
         "- Then declare the outcome succeeded_research, with the answer in a few sentences as the summary.",
         "- When the answer depends on a decision or access only a person has, ask, as on any ticket.",
     ])

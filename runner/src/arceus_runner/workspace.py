@@ -125,7 +125,8 @@ class Workspace:
         there and change nothing (`reading`)."""
         home = home or self.cfg.paths.workspace
         h = self.host
-        files = home_files(f"{h.label} {h.scope_kind} `{h.scope}`", repos, home.resolve(), notes, reading=reading)
+        files = home_files(f"{h.label} {h.scope_kind} `{h.scope}`", repos, home.resolve(), notes, reading=reading,
+                           ticket_language=self.cfg.tracker.language)
         if self.git.write_home(home, files, f"Arceus: workspace of {h.label} {h.scope_kind} {h.scope}"):
             self.events.emit("workspace_home_updated", path=str(home), repos=len(repos),
                              project_notes=len(notes.encode()), commit=self.git.head(home))
