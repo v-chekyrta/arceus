@@ -10,7 +10,7 @@ from datetime import timedelta
 import pytest
 
 from arceus_runner.code_review import parse_request
-from arceus_runner.review_text import attention_matches
+from arceus_runner.review_text import REPORT_CRITERIA, attention_matches
 from arceus_runner.config import Config, Secrets
 from arceus_runner.http import ServiceError, TransientError
 from arceus_runner.screening import Verdict
@@ -955,6 +955,39 @@ def test_the_reviewer_is_told_not_to_add_requirements_and_to_back_each_blocker(w
     assert "`breaks` (what it breaks) and `reached_by` (how ordinary use reaches it)" in brief
     assert "a race that needs several unlikely things to happen at once, is a suggestion" in brief
     assert "only made-up input reaches, is grounds for FAIL" in brief
+
+
+def test_the_reviewer_is_told_to_report_every_blocker_at_once(w):
+    publish(w)
+    ask(w)
+    [review] = reviews(w)
+    brief = review["argv"][-1]
+    assert "The first blocker does not end the review" in brief
+    assert "Report every blocker and every finding of fit you found" in brief
+    assert "only suggestions have a limit" in brief and "At most 5 suggestions per merge request." in brief
+    assert "a blocker an earlier review missed is still a blocker" in brief
+
+
+def test_an_old_defect_or_one_behind_a_setting_left_off_blocks_only_by_its_exceptions(w):
+    publish(w)
+    ask(w)
+    [review] = reviews(w)
+    brief = review["argv"][-1]
+    rules = brief.split("Two more kinds of defect are a suggestion, however real:")[1].split("## Your verdict")[0]
+    assert "one the target branch already has" in rules
+    assert "only when it leaves a requirement of the ticket unmet, or when the change makes it worse or easier" in rules
+    assert "a new setting the change itself adds and leaves off by default" in rules
+    assert "It is a blocker when what the ticket asks for does not work with the setting on" in rules
+    assert "what the change breaks behind it is judged as any other regression" in rules
+    assert "what point 3 leaves to a person still goes there" in rules
+    assert "A race that ordinary use runs into, or one the ticket asks to guard against, can be a blocker." in brief
+    # Codex judges the report by its own text, so the same limits and exceptions have to be there.
+    criteria = " ".join(REPORT_CRITERIA.split())
+    assert "So is a blocker that the target branch already has, unless it leaves a requirement of the ticket unmet or " \
+           "the change makes it worse or easier to reach" in criteria
+    assert "a new setting the change itself adds and leaves off by default, unless what the ticket asks for does " \
+           "not work with the setting on" in criteria
+    assert "a defect that is a blocker by point 3 rules it out; a suggestion does not" in criteria
 
 
 RULE = "Tooling changes go in their own merge request, never beside a feature."

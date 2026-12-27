@@ -29,14 +29,17 @@ them, ran their tests and checks, and wrote a verdict for each merge request. Th
 that verdict in words. The review changed no code. Judge the report by these points, and only these:
 
 1. Each verdict follows from what the reviewer checked. "ready" needs the ticket's requirements met and the build and
-   tests run and passing; a requirement not met, a failing test or a defect found rules it out. A verdict that the
-   code or the reviewer's logs contradict is grounds for FAIL.
+   tests run and passing; a requirement not met, a test the change fails or a defect that is a
+   blocker by point 3 rules it out; a suggestion does not. A verdict that the code or the reviewer's logs contradict is grounds for FAIL.
 2. Every claim that something was run, passed or failed names the command and what it showed, or the file and line.
    A check that could not be run is said to be so, never called passed. What people see counts as looked at only
    when the report names the suites or the screens and states it looked at; otherwise it was not looked at.
 3. A finding points to the place in the code it is about and says what is wrong there. A blocker also names the
    requirement or the working behaviour it breaks and how ordinary use reaches it; one that asks for more than the
-   ticket and the people's comments do, or that only made-up input reaches, is grounds for FAIL. A "fit" finding
+   ticket and the people's comments do, or that only made-up input reaches, is grounds for FAIL. So is a blocker that
+   the target branch already has, unless it leaves a requirement of the ticket unmet or the change makes it worse or
+   easier to reach, and one reached only with a new setting the change itself adds and leaves off by default, unless
+   what the ticket asks for does not work with the setting on. A "fit" finding
    names what it stands on: a rule quoted from the project's notes or a repository's CLAUDE.md or AGENTS.md, the
    existing code that already does the same job, the code in the change that does nothing or goes the long way
    round, or the change no line of the ticket or the people's comments asks for. It asks to remove the change or
@@ -383,6 +386,12 @@ class ReviewTexts:
                   "of fit. Where a rule and the ticket or a person's decision disagree, the ticket and the decision "
                   "win.", "",
                   "## What to check in each merge request", "",
+                  "Go through every point below for the whole change of every merge request before you settle on a "
+                  "verdict. The first blocker does not end the review: look on for others, in the same code and in the "
+                  "rest of the change, and follow a broken behaviour through the other ways a user reaches it. Report "
+                  "every blocker and every finding of fit you found, each as a finding of its own, so that the author can "
+                  "fix them in one go; only suggestions have a limit. A review after a fix goes through the whole change "
+                  "again, and a blocker an earlier review missed is still a blocker.", "",
                   "1. Requirements. Does the change do what the ticket asks, all of it? The requirements are the "
                   "ticket's description, acceptance criteria and design notes, as people's comments on the ticket or "
                   "the merge requests later changed or narrowed them. Read each criterion as it is written. A "
@@ -433,8 +442,9 @@ class ReviewTexts:
                   "\"a person should understand it\", \"recheck it on the next upgrade\"); a CI change that adds or "
                   "tightens a check; a fix that turns a 500 into a proper answer or closes an injection; a status, "
                   "schema or format change the ticket's own upgrade or feature brings. A missing safeguard (no foreign "
-                  "key, no retention) is a finding. A known defect is a blocker, "
-                  "not `attention`; something you could not check makes the verdict \"unsure\", not `attention`. "
+                  "key, no retention) is a finding. A known defect is a blocker or a "
+                  "suggestion by the rules below, not `attention`; something you could not check makes the verdict "
+                  "\"unsure\", not `attention`. "
                   "Each `attention` item's `why` is the question a person must answer before merge (\"Who should own "
                   "the existing links?\"); what you cannot put as such a question is `deploy`, `summary` or a "
                   "finding. Most merge requests have no "
@@ -508,7 +518,18 @@ class ReviewTexts:
                   "for a test the ticket requires that is missing entirely, where the ticket requires it.",
                   "What only made-up input reaches (a database row nothing writes, a payload no producer sends, a "
                   "value the code's own checks already refuse), or a race that needs several unlikely things to "
-                  "happen at once, is a suggestion: say what would make it reachable. Tests that exist and pass but "
+                  "happen at once, is a suggestion: say what would make it reachable. A race that ordinary use runs into, "
+                  "or one the ticket asks to guard against, can be a blocker.",
+                  "Two more kinds of defect are a suggestion, however real:",
+                  "- one the target branch already has: check it there (`git show origin/<target>:<path>`, or run it) and "
+                  "say so. It is a blocker only when it leaves a requirement of the ticket unmet, or when the "
+                  "change makes it worse or easier to reach;",
+                  "- one that is reached only with a new setting the change itself adds and leaves off by default: say that "
+                  "it has to be fixed before the setting is turned on. It is a blocker when what the ticket asks for does "
+                  "not work with the setting on. A setting the target branch already has may be on somewhere: what the "
+                  "change breaks behind it is judged as any other regression.",
+                  "Neither takes anything off `attention`: what point 3 leaves to a person still goes there. "
+                  "Tests that exist and pass but "
                   "could be stronger are a suggestion. Everything else is a suggestion and does not stop the merge. "
                   "A blocker without both is not counted as one: the runner leaves that merge request to a person "
                   "instead of sending it back to the author.", "",
